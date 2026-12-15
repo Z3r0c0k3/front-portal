@@ -1,5 +1,7 @@
 //! Native actions for the paired user, including opt-in clipboard synchronization.
 
+pub mod display;
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct ClipFile {
     pub name: String,

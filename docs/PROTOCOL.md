@@ -27,7 +27,21 @@
 | `/clip/get` | `id`, 바이트 `offset` | Base64 `data`. 수신자는 길이만큼 전진하고 파일별 크기로 분리 |
 | `/clip/clear` | `id` | 해당 공유가 최신일 때만 삭제하고 `ok=true` 반환 |
 
-명령은 `id`와 `action`으로 구성합니다. `action`은 `previous`, `play_pause`, `next`, `volume_down`, `mute`, `volume_up`만 허용합니다. PC는 약 1.2초마다 확인하고 실행 결과를 다음 요청에 실어 보냅니다. 허브는 확인 전까지 같은 ID를 반환하고 8초가 지나면 버립니다. PC는 최근 64건의 명령 ID를 SQLite에 기록해 재전송 시 중복 동작을 막습니다. 10초간 응답이 없는 PC는 선택 목록에서 제외됩니다.
+명령은 `id`와 `action`으로 구성합니다. 미디어 제어는 `previous`, `play_pause`, `next`, `volume_down`, `mute`, `volume_up`을 허용합니다. PC는 약 1.2초마다 확인하고 실행 결과를 다음 요청에 실어 보냅니다. 허브는 확인 전까지 같은 ID를 반환하고 8초가 지나면 버립니다. PC는 최근 64건의 명령 ID를 SQLite에 기록해 재전송 시 중복 동작을 막습니다. 10초간 응답이 없는 PC는 선택 목록에서 제외됩니다.
+
+### Mac 주 화면 제어
+
+Android 0.8.3과 동반 앱 0.8.0부터 `/control/poll` 요청에 선택 필드 `display`를 추가합니다. 프로토콜 버전은 1을 유지합니다. 이전 앱, Windows, 형식이 잘못된 상태에서는 주 화면 제어를 제공하지 않습니다.
+
+```json
+{"display":{"enabled":true,"main":"right","builtin":true,"right":true}}
+```
+
+`enabled`는 미디어와 별개의 원격 허용 상태입니다. `builtin`과 `right`는 각각 해당 화면을 사용할 수 있는지 나타냅니다. `main`은 `builtin`, `right`, `other` 중 하나입니다. 원격 제어가 꺼져 있으면 세 불리언을 모두 false로, `main`을 `other`로 보냅니다. 화면 ID, 해상도, 좌표는 전송하지 않습니다.
+
+허브는 Mac별로 한 건의 `display_builtin` 또는 `display_right`만 대기시킵니다. 해당 Mac이 요청한 경우에만 미디어 명령에 앞서 전달합니다. 클라이언트는 실행 직전에 현재 페어링, 권한 및 대상 화면을 다시 확인합니다. 허브는 일치하는 `ack_id`, `ack_ok=true`와 실제 `main`까지 확인해 성공을 표시합니다.
+
+### 공유 클립보드
 
 공유 정보는 `id`, 보낸 PC 이름 `sender`, `kind`, `files`, 만료 시각 `expires_at`(Unix 밀리초)으로 구성됩니다. 텍스트는 UTF-8, 이미지는 PNG 각 1개, 일반 파일은 1~16개이며 합계는 1바이트~32 MiB입니다. 경로와 파일명 중복은 거절합니다. 90초 동안 전송이 멈춘 업로드는 폐기합니다. 완료 후 15분이 지나거나 허브가 종료되면 메모리에서 공유가 사라집니다. 만료 또는 교체된 ID에는 404를 반환합니다. 이미 수신한 컴퓨터의 파일과 클립보드는 유지됩니다.
 

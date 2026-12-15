@@ -17,6 +17,101 @@ class PortalHubTest {
         assertEquals(status, assertThrows(PortalError::class.java) { block() }.status)
     }
 
+    private fun screens(main: String = "right", enabled: Boolean = true, right: Boolean = true) =
+        JSONObject().put("enabled", enabled).put("main", main).put("builtin", true).put("right", right)
+
+    private fun displayPoll(id: String = "b", display: JSONObject? = screens(), ack: String? = null,
+                            ok: Boolean = true, media: Boolean = false) =
+        hub.route(id, "/control/poll", JSONObject().put("platform", if (id == "a") "windows" else "macos")
+            .put("name", "PC $id").put("media_enabled", media).put("display", display)
+            .put("ack_id", ack).put("ack_ok", ok))
+
+    @Test fun switchMacDisplayWithoutChangingMediaPc() {
+        poll("a")
+        displayPoll()
+        hub.send("a", "play_pause")
+        hub.switchDisplay("b", MacScreen.BUILTIN)
+        val command = displayPoll().getJSONObject("command")
+        assertEquals("display_builtin", command.getString("action"))
+        val id = command.getString("id")
+        assertEquals("play_pause", poll("a", ack = id).getJSONObject("command").getString("action"))
+        assertEquals("a", hub.state.value.selectedId)
+        val pc = hub.state.value.pcs.last()
+        assertEquals(MacScreen.RIGHT, pc.display!!.main)
+        assertTrue(pc.change is DisplayChange.Pending)
+        hub.select("b")
+        hub.select("a")
+        hub.switchDisplay("b", MacScreen.BUILTIN)
+        assertEquals(id, displayPoll().getJSONObject("command").getString("id"))
+        assertTrue(displayPoll(display = screens("builtin"), ack = id).isNull("command"))
+        val confirmed = hub.state.value.pcs.last()
+        assertTrue((confirmed.change as DisplayChange.Finished).success)
+        assertEquals(MacScreen.BUILTIN, confirmed.display!!.main)
+        hub.switchDisplay("b", MacScreen.BUILTIN)
+        assertTrue(displayPoll(display = screens("builtin")).isNull("command"))
+        hub.switchDisplay("b", MacScreen.RIGHT)
+        val back = displayPoll(display = screens("builtin")).getJSONObject("command")
+        assertEquals("display_right", back.getString("action"))
+        assertNotEquals(id, back.getString("id"))
+    }
+
+    @Test fun independentMacRequestsRejectStaleOrWrongAcksAndReportFailures() {
+        displayPoll("b")
+        displayPoll("c")
+        val ids = listOf("b", "c").map { mac ->
+            hub.switchDisplay(mac, MacScreen.BUILTIN)
+            displayPoll(mac).getJSONObject("command").getString("id")
+        }
+        assertNotEquals(ids[0], ids[1])
+        assertEquals(ids[1], displayPoll("c", ack = ids[0]).getJSONObject("command").getString("id"))
+        assertTrue(displayPoll("c", ack = ids[1], ok = false).isNull("command"))
+        // An OK without the expected confirmed main display must not be shown as success.
+        assertTrue(displayPoll("b", ack = ids[0]).isNull("command"))
+        hub.state.value.pcs.forEach { assertFalse((it.change as DisplayChange.Finished).success) }
+        now += 3000
+        hub.expire()
+        assertTrue(hub.state.value.pcs.all { it.change == null })
+    }
+
+    @Test fun displayCapabilityIsOptionalStrictAndMacOnly() {
+        displayPoll("a")
+        assertNull(hub.state.value.selected!!.display)
+        hub.switchDisplay("a", MacScreen.BUILTIN)
+        assertTrue(displayPoll("a").isNull("command"))
+        for (bad in listOf(null, JSONObject(), screens("unknown"), screens(right = false),
+            screens().put("builtin", "true"), screens().put("enabled", 1))) {
+            displayPoll(display = bad, media = true)
+            assertNull(hub.state.value.pcs.last().display)
+            hub.switchDisplay("b", MacScreen.BUILTIN)
+            assertTrue(displayPoll().isNull("command"))
+        }
+        hub.select("b")
+        displayPoll(display = null, media = true)
+        hub.send("b", "next")
+        assertEquals("next", displayPoll(display = JSONObject(), media = true)
+            .getJSONObject("command").getString("action"))
+    }
+
+    @Test fun pendingDisplayChangesCannotSurviveRevocationDisconnectOrTimeout() {
+        for (lost in listOf(null, screens("builtin", enabled = false), screens("builtin", right = false))) {
+            displayPoll(display = screens("builtin"))
+            hub.switchDisplay("b", MacScreen.RIGHT)
+            assertTrue(displayPoll(display = lost).isNull("command"))
+            hub.switchDisplay("b", MacScreen.RIGHT)
+            assertTrue(displayPoll(display = screens("builtin")).isNull("command"))
+        }
+        hub.switchDisplay("b", MacScreen.RIGHT)
+        now += 8000
+        assertTrue(displayPoll(display = screens("builtin")).isNull("command"))
+        assertFalse((hub.state.value.selected!!.change as DisplayChange.Finished).success)
+        hub.switchDisplay("b", MacScreen.RIGHT)
+        hub.forget("b")
+        assertTrue(displayPoll(display = screens("builtin")).isNull("command"))
+        hub.switchDisplay("b", MacScreen.RIGHT)
+        hub.reset()
+        assertTrue(displayPoll(display = screens("builtin")).isNull("command"))
+    }
+
     @Test fun commandsStayWithTargetUntilAcknowledged() {
         poll("a")
         poll("b")

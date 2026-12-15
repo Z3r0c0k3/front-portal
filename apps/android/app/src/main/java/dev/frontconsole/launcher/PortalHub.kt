@@ -7,7 +7,10 @@ import org.json.JSONObject
 import java.util.Base64
 import java.util.UUID
 
-internal data class PortalPc(val id: String, val platform: String, val name: String, val enabled: Boolean)
+internal data class PortalPc(
+    val id: String, val platform: String, val name: String, val enabled: Boolean,
+    val display: MacDisplay? = null, val change: DisplayChange? = null
+)
 internal data class ClipPart(val name: String, val size: Int)
 internal data class PortalClip(
     val id: String, val sender: String, val kind: String, val files: List<ClipPart>, val expiresAt: Long
@@ -109,7 +112,15 @@ internal class PortalHub(private val clock: () -> Long = System::currentTimeMill
         if ((shared?.info?.expiresAt ?: Long.MAX_VALUE) <= now) shared = null
         lastSeen.entries.removeAll { now - it.value >= 10_000 }
         val timeout = queue.removeAll { now >= it.deadline }
-        model.value = current.copy(pcs = current.pcs.filter { it.id in lastSeen },
+        val peers = current.pcs.mapNotNull { pc ->
+            when {
+                pc.id !in lastSeen -> null
+                pc.change == null || now < pc.change.until -> pc
+                pc.change is DisplayChange.Pending -> pc.copy(change = DisplayChange.Finished("시간 초과", now))
+                else -> pc.copy(change = null)
+            }
+        }
+        model.value = current.copy(pcs = peers,
             clip = shared?.info, feedback = current.feedback?.takeIf { now < feedbackUntil })
         if (timeout) feedback("응답 시간이 지났어요")
     }
@@ -142,13 +153,28 @@ internal class PortalHub(private val clock: () -> Long = System::currentTimeMill
         }
     }
 
+    @Synchronized fun switchDisplay(id: String, target: MacScreen) {
+        expire()
+        val current = model.value
+        val pc = current.pcs.find { it.id == id && it.platform == "macos" } ?: return
+        val display = pc.display ?: return
+        if (!display.enabled || !display.available(target) || display.main == target ||
+            pc.change is DisplayChange.Pending) return
+        val change = DisplayChange.Pending(target, clock())
+        model.value = current.copy(pcs = current.pcs.map { if (it.id == id) it.copy(change = change) else it })
+    }
+
     private fun poll(id: String, body: JSONObject): JSONObject {
         val platform = body.getString("platform")
         val name = body.getString("name").trim()
         if (platform !in listOf("windows", "macos") || name.length > 48 || !name.validLabel()) throw PortalError(400)
-        val pc = PortalPc(id, platform, name, body.getBoolean("media_enabled"))
-        lastSeen[id] = clock()
         val current = model.value
+        val now = clock()
+        val display = if (platform == "macos") MacDisplay.parse(body.optJSONObject("display")) else null
+        val change = current.pcs.find { it.id == id }?.change
+        val pc = PortalPc(id, platform, name, body.getBoolean("media_enabled"), display,
+            if (change is DisplayChange.Pending) change.onPoll(display, body, now) else change)
+        lastSeen[id] = now
         val peers = if (current.pcs.any { it.id == id }) current.pcs.map { if (it.id == id) pc else it }
             else current.pcs + pc
         model.value = current.copy(pcs = peers, selectedId = current.selectedId ?: id)
@@ -158,7 +184,7 @@ internal class PortalHub(private val clock: () -> Long = System::currentTimeMill
             feedback(if (body.getBoolean("ack_ok")) "제어 완료" else "PC에서 실행하지 못했어요")
         }
         if (!pc.enabled && queue.removeAll { it.target == id }) feedback("PC에서 제어를 껐어요")
-        val command = queue.firstOrNull()?.takeIf { it.target == id }?.let {
+        val command = (pc.change as? DisplayChange.Pending)?.command() ?: queue.firstOrNull()?.takeIf { it.target == id }?.let {
             JSONObject().put("id", it.id).put("action", it.action)
         }
         return JSONObject().put("command", command ?: JSONObject.NULL).put("clip", shared?.info?.json() ?: JSONObject.NULL)

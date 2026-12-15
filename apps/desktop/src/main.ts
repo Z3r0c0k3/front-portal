@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { enable, disable, isEnabled } from '@tauri-apps/plugin-autostart';
+import { renderLayout, type MacDisplay } from './display';
 import './style.css';
 
 type Note = { id: string; body: string; pinned: boolean; checklist: boolean; conflict_of: string | null };
@@ -9,6 +10,7 @@ type Portal = {
   online: boolean; name: string; platform: string; media_enabled: boolean;
   clipboard_sync: boolean; clipboard_message: string | null; clipboard_error: string | null;
   clip: Clip | null; error: string | null; media_error: string | null;
+  display: MacDisplay | null;
 };
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -66,6 +68,24 @@ function formatSize(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
 }
 
+function renderDisplay(display: MacDisplay | null | undefined, paired: boolean) {
+  el('mac-display').hidden = !display;
+  if (!display) return;
+  for (const target of ['builtin', 'right'] as const) {
+    const control = button(`display-${target}`);
+    const selected = display.main === target;
+    control.setAttribute('aria-pressed', String(selected));
+    control.disabled = working || selected || !display[target];
+  }
+  const enabled = input('display-enabled');
+  enabled.disabled = working || !paired;
+  if (!working) enabled.checked = display.enabled;
+  message('display-hint', renderLayout(display, working));
+  message('display-remote', !paired ? '페어링 후 프론트2에서도 전환할 수 있어요.'
+    : display.enabled ? '창을 닫아도 메뉴 막대에서 전환 요청을 받아요.' : '');
+  message('display-error', display.error ?? '', true);
+}
+
 // Update only status fields. An in-progress pairing, edit or text selection survives each poll.
 function renderStatus() {
   const paired = status.connected;
@@ -84,6 +104,7 @@ function renderStatus() {
   message('hub', paired ? `프론트2 · ${status.address}` : '연결 설정에서 프론트2와 페어링해 주세요.');
   button('retry').hidden = !paired || !portal?.error;
   message('portal-error', portal?.error ?? '', true);
+  renderDisplay(portal?.platform === 'macos' ? portal.display : null, paired);
   message('media-error', portal?.media_error ?? '', true);
   el('mac-hint').hidden = portal?.platform !== 'macos';
   input('media').disabled = working || !portal;
@@ -207,6 +228,7 @@ el('pair-form').onsubmit = async event => {
     input('code').value = '';
     input('fingerprint').value = '';
     message('pair-result', '이 컴퓨터를 프론트2에 연결했어요.');
+    message('display-result');
     message('clip-sync-result');
     message('clip-result');
     await refreshNotes();
@@ -217,12 +239,26 @@ button('unlink').onclick = () => void action('pair-result', async () => {
   await invoke('unlink_device');
   lastSync = '';
   message('pair-result', '연결을 해제했어요. 메모는 이 컴퓨터에 남아 있어요.');
+  message('display-result');
   message('clip-sync-result');
   message('clip-result');
   message('note-error');
   await refreshNotes();
 });
 button('retry').onclick = () => void invoke('retry_control').catch(error => message('portal-error', String(error), true));
+function displayAction(command: string, args: Record<string, unknown>) {
+  void action('display-result', async () => {
+    await invoke(command, args);
+    message('display-result');
+  });
+}
+for (const target of ['builtin', 'right'] as const) {
+  button(`display-${target}`).onclick = () => displayAction('switch_display', { target });
+}
+const displayTarget = el<HTMLSelectElement>('display-target');
+displayTarget.onchange = () => displayAction('set_display_target', { key: displayTarget.value || null });
+input('display-enabled').onchange = () => displayAction('set_display_enabled', { enabled: input('display-enabled').checked });
+
 input('media').onchange = () => void action('media-result', async () => {
   await invoke('set_controls', { name: portal?.name, enabled: input('media').checked });
   message('media-result');
@@ -272,7 +308,10 @@ async function start() {
   input('address').value = status.address;
   void sync();
   setInterval(() => void sync(), 30_000);
-  setInterval(() => { if (!document.hidden && status.connected) void refreshPortal(); }, 1500);
+  setInterval(() => {
+    const localDisplay = !el('infra').hidden && (!portal || portal.platform === 'macos');
+    if (!document.hidden && (status.connected || localDisplay)) void refreshPortal();
+  }, 1500);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshPortal(); });
 }
 void start();

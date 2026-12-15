@@ -39,9 +39,28 @@ pub struct ClipInfo {
 }
 
 #[derive(Deserialize)]
-pub struct MediaCommand {
+pub struct ControlCommand {
     pub id: String,
     pub action: String,
+}
+
+// Only logical slots are sent to the hub. The local display list, UUIDs,
+// dimensions and arrangement stay on the Mac.
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MainDisplay {
+    Builtin,
+    Right,
+    #[default]
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+pub struct DisplayStatus {
+    pub enabled: bool,
+    pub main: MainDisplay,
+    pub builtin: bool,
+    pub right: bool,
 }
 
 #[derive(Clone)]
@@ -52,7 +71,7 @@ pub struct CommandAck {
 
 #[derive(Deserialize)]
 pub struct ControlResponse {
-    pub command: Option<MediaCommand>,
+    pub command: Option<ControlCommand>,
     pub clip: Option<ClipInfo>,
 }
 
@@ -142,11 +161,18 @@ impl ControlClient {
         media_enabled: bool,
         ack: Option<&CommandAck>,
     ) -> Result<ControlResponse, SyncError> {
-        let mut body = json!({"platform": platform, "name": name, "media_enabled": media_enabled});
-        if let Some(ack) = ack {
-            body["ack_id"] = json!(ack.id);
-            body["ack_ok"] = json!(ack.ok);
-        }
+        self.poll_with_display(platform, name, media_enabled, None, ack).await
+    }
+
+    pub async fn poll_with_display(
+        &self,
+        platform: &str,
+        name: &str,
+        media_enabled: bool,
+        display: Option<DisplayStatus>,
+        ack: Option<&CommandAck>,
+    ) -> Result<ControlResponse, SyncError> {
+        let body = poll_body(platform, name, media_enabled, display, ack);
         let result: ControlResponse = self.post("/control/poll", body).await?;
         if let Some(clip) = &result.clip {
             clip_size(&clip.kind, &clip.files)?;
@@ -214,6 +240,18 @@ impl ControlClient {
     }
 }
 
+fn poll_body(platform: &str, name: &str, media_enabled: bool, display: Option<DisplayStatus>, ack: Option<&CommandAck>) -> Value {
+    let mut body = json!({"platform": platform, "name": name, "media_enabled": media_enabled});
+    if let Some(status) = display.filter(|_| platform == "macos") {
+        body["display"] = json!(if status.enabled { status } else { DisplayStatus::default() });
+    }
+    if let Some(ack) = ack {
+        body["ack_id"] = json!(ack.id);
+        body["ack_ok"] = json!(ack.ok);
+    }
+    body
+}
+
 // Chunks can straddle file boundaries. A single file reuses the original allocation.
 fn split_files(entries: &[FileInfo], mut data: Vec<u8>) -> Vec<ClipFile> {
     let mut files = Vec::with_capacity(entries.len());
@@ -230,6 +268,22 @@ fn split_files(entries: &[FileInfo], mut data: Vec<u8>) -> Vec<ClipFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn display_poll_preserves_ack_and_omits_local_details() {
+        let display = DisplayStatus { enabled: true, main: MainDisplay::Right, builtin: true, right: true };
+        let ack = CommandAck { id: "123".into(), ok: true };
+        let body = poll_body("macos", "Mac", false, Some(display), Some(&ack));
+        assert_eq!(body, json!({
+            "platform":"macos", "name":"Mac", "media_enabled":false, "ack_id":"123", "ack_ok":true,
+            "display":{"enabled":true, "main":"right", "builtin":true, "right":true}
+        }));
+        let disabled = DisplayStatus {enabled: false, ..display};
+        assert_eq!(poll_body("macos", "Mac", true, Some(disabled), None)["display"],
+            json!({"enabled":false, "main":"other", "builtin":false, "right":false}));
+        assert!(poll_body("windows", "PC", true, Some(display), None).get("display").is_none());
+        assert!(poll_body("macos", "Mac", true, None, None).get("display").is_none());
+    }
+
     fn file(name: &str, size: usize) -> FileInfo {
         FileInfo { name: name.to_string(), size }
     }

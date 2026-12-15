@@ -6,7 +6,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 mod control;
-pub use control::{ClipFile, ClipInfo, CommandAck, ControlClient, ControlResponse, FileInfo, MediaCommand};
+pub use control::{ClipFile, ClipInfo, CommandAck, ControlClient, ControlCommand, ControlResponse, DisplayStatus, FileInfo, MainDisplay};
 
 #[derive(Debug, Error)]
 pub enum SyncError {
@@ -50,8 +50,8 @@ impl Store {
     }
 
     // Claim an id before invoking the OS. An interrupted poll or another process must
-    // never turn a single play/pause press into two toggles.
-    pub fn reserve_media(&mut self, id: &str) -> Result<Option<bool>, SyncError> {
+    // never execute a command twice. Keep the v1 media_receipts table across upgrades.
+    pub fn reserve_control(&mut self, id: &str) -> Result<Option<bool>, SyncError> {
         let tx = self.db.transaction()?;
         let inserted = tx.execute("INSERT OR IGNORE INTO media_receipts (id,ok) VALUES (?1,0)", [id])?;
         let prior = if inserted == 0 {
@@ -65,7 +65,7 @@ impl Store {
         Ok(prior)
     }
 
-    pub fn confirm_media(&self, id: &str) -> Result<(), SyncError> {
+    pub fn confirm_control(&self, id: &str) -> Result<(), SyncError> {
         self.db.execute("UPDATE media_receipts SET ok=1 WHERE id=?1", [id])?;
         Ok(())
     }
@@ -192,13 +192,13 @@ pub async fn exchange(address: &str, fingerprint: &str, request: &SyncRequest) -
 mod tests {
     use super::*;
     use front_console_core::HubState;
-    #[test] fn media_retries_only_replay_the_ack() {
+    #[test] fn control_retries_only_replay_the_ack() {
         let mut store = Store::open(":memory:").unwrap();
-        assert_eq!(store.reserve_media("A").unwrap(), None);
-        assert_eq!(store.reserve_media("A").unwrap(), Some(false));
-        store.confirm_media("A").unwrap();
-        assert_eq!(store.reserve_media("A").unwrap(), Some(true));
-        assert_eq!(store.reserve_media("B").unwrap(), None);
+        assert_eq!(store.reserve_control("A").unwrap(), None);
+        assert_eq!(store.reserve_control("A").unwrap(), Some(false));
+        store.confirm_control("A").unwrap();
+        assert_eq!(store.reserve_control("A").unwrap(), Some(true));
+        assert_eq!(store.reserve_control("B").unwrap(), None);
     }
     #[test] fn offline_edit_survives_until_acknowledged() {
         let mut store = Store::open(":memory:").unwrap();

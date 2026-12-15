@@ -294,7 +294,7 @@ internal fun HubDialog(hub: HubServer, devicesFlow: Flow<List<PairedDeviceEntity
     }
     val portal by hub.portal.state.collectAsState()
     ConsoleDialog("PC 동기화", onDismiss) {
-        if (running) item { PcSelector(portal, hub.portal::select) }
+        if (running) item { PcSelector(portal, hub.portal, showDisplays = true) }
         item {
             Text("같은 네트워크나 VPN에서 연결해 주세요. 앱을 종료하면 동기화가 멈춰요.",
                 fontSize = 14.sp, lineHeight = 21.sp, color = Tokens.subdued)

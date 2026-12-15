@@ -5,6 +5,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -13,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,34 +114,45 @@ internal fun InfrastructureCard(kind: String, pc: PcState, edit: Boolean, action
             }
             return@BoxWithConstraints
         }
-        val pad = if (large) 22.dp else if (media) 9.dp else 13.dp
+        // Never guess which Mac to control when more than one is online. The dialog lists them all.
+        val mac = if (kind == "sync" && maxWidth >= 144.dp &&
+            maxHeight >= 80.dp + with(LocalDensity.current) { 63.sp.toDp() }) {
+            state.pcs.singleOrNull { it.platform == "macos" }?.takeIf { it.display?.enabled == true }
+        } else null
+        val bigTitle = large && mac == null
+        val headerIcon = large && media || horizontal || mac != null && maxWidth >= 190.dp
+        val pad = when {
+            mac != null -> if (large) 14.dp else 10.dp
+            large -> 22.dp
+            media -> 9.dp
+            else -> 13.dp
+        }
         Column(Modifier.fillMaxSize().padding(pad), verticalArrangement = Arrangement.Center) {
-            if (!media && tall) {
+            if (!media && tall && mac == null) {
                 Pictogram(kind, Modifier.size(if (large) 64.dp else 42.dp))
                 Spacer(Modifier.height(if (large) 17.dp else 8.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(title, color = Tokens.text, fontWeight = FontWeight.Bold, maxLines = 1,
-                        fontSize = if (large) 21.sp else 16.sp, lineHeight = if (large) 28.sp else 20.sp)
-                    Row(Modifier.padding(top = if (large) 6.dp else 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        fontSize = if (bigTitle) 21.sp else 16.sp, lineHeight = if (bigTitle) 28.sp else 20.sp)
+                    Row(Modifier.padding(top = if (bigTitle) 6.dp else 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (active) Box(Modifier.padding(end = 6.dp).size(7.dp).background(Tokens.success, CircleShape))
                         Text(detail, color = when {
                             active -> Tokens.success
                             kind == "sync" || media && state.feedback != null -> Tokens.accent
                             else -> Tokens.subdued
-                        }, fontWeight = FontWeight.Medium, fontSize = if (large) 16.sp else 13.sp,
-                            lineHeight = if (large) 22.sp else 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }, fontWeight = FontWeight.Medium, fontSize = if (bigTitle) 16.sp else 13.sp,
+                            lineHeight = if (bigTitle) 22.sp else 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (large && media || horizontal)
-                    Pictogram(kind, Modifier.size(42.dp))
+                if (headerIcon) Pictogram(kind, Modifier.size(42.dp))
             }
             if (media) {
                 Spacer(Modifier.height(if (large) 16.dp else 5.dp))
                 MediaButtons(state, portal, edit, if (large) 51 else 41, actions.enterEdit, actions.hub)
             } else if (large && kind == "sync" && state.pcs.size > 1) {
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(if (mac == null) 14.dp else 8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.pcs.take(2).forEach { device ->
                         val chosen = device == selected
@@ -153,22 +166,26 @@ internal fun InfrastructureCard(kind: String, pc: PcState, edit: Boolean, action
                     }
                 }
             }
+            if (mac != null) {
+                Spacer(Modifier.height(if (large) 12.dp else 7.dp))
+                MacDisplayControl(mac, portal, compact = true, edit = edit)
+            }
         }
     }
 }
 
 @Composable
-internal fun PcSelector(state: PortalState, select: (String) -> Unit) {
+internal fun PcSelector(state: PortalState, portal: PortalHub, showDisplays: Boolean = false) {
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (state.pcs.isEmpty()) {
             Text("PC에서 Front PORTAL을 열고 연결해 주세요.", color = Tokens.subdued, fontSize = 14.sp)
         } else {
-            Text("제어할 PC", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Text("미디어를 제어할 PC", fontWeight = FontWeight.Bold, fontSize = 17.sp)
             state.pcs.forEach { device ->
                 val chosen = device == state.selected
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                     .background(if (chosen) Tokens.tint else Tokens.cardAlt)
-                    .selectable(chosen, role = Role.RadioButton) { select(device.id) }.padding(14.dp),
+                    .selectable(chosen, role = Role.RadioButton) { portal.select(device.id) }.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Glyph(Symbol.PC, if (chosen) Tokens.accent else Tokens.subdued)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -180,7 +197,68 @@ internal fun PcSelector(state: PortalState, select: (String) -> Unit) {
                     if (chosen) Glyph(Symbol.CHECK, Tokens.accent)
                 }
             }
+            if (showDisplays) state.pcs.filter { it.platform == "macos" }.forEach { mac ->
+                Spacer(Modifier.height(6.dp))
+                MacDisplayControl(mac, portal)
+            }
         }
+    }
+}
+
+@Composable
+private fun MacDisplayControl(mac: PortalPc, portal: PortalHub, compact: Boolean = false, edit: Boolean = false) {
+    val display = mac.display
+    val pending = mac.change is DisplayChange.Pending
+    val result = mac.change as? DisplayChange.Finished
+    val status = when {
+        pending -> "전환 중"
+        result != null -> result.message
+        display?.enabled == true && display.main == null && (display.builtin || display.right) -> "다른 화면"
+        else -> null
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (compact) "Mac 주 화면" else "Mac 주 화면 · ${mac.name}", Modifier.weight(1f),
+            color = Tokens.text, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            fontSize = if (compact) 13.sp else 17.sp, lineHeight = if (compact) 18.sp else 23.sp)
+        if (status != null) Text(status, Modifier.padding(start = 4.dp), maxLines = 1,
+            color = when (result?.success) { true -> Tokens.success; false -> Tokens.danger; null -> Tokens.accent },
+            fontSize = if (compact) 12.sp else 14.sp, lineHeight = 18.sp)
+    }
+    if (display?.enabled == true) {
+        Row(Modifier.fillMaxWidth().padding(top = if (compact) 5.dp else 3.dp)
+            .background(Tokens.cardAlt, RoundedCornerShape(15.dp)).padding(3.dp).selectableGroup()) {
+            MacScreen.entries.forEach { screen ->
+                val chosen = display.main == screen
+                val enabled = display.available(screen) && !pending
+                Box(Modifier.weight(1f).height(if (compact) 40.dp else 48.dp).clip(RoundedCornerShape(12.dp))
+                    .background(if (chosen) Tokens.primary else Color.Transparent)
+                    .then(if (edit) Modifier else Modifier.selectable(chosen, enabled, Role.RadioButton) {
+                        portal.switchDisplay(mac.id, screen)
+                    }), contentAlignment = Alignment.Center) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (chosen && !compact) Glyph(Symbol.CHECK, Color.White, Modifier.padding(end = 5.dp).size(16.dp))
+                        Text(if (compact) screen.label else if (screen == MacScreen.BUILTIN) "MacBook 내장" else "오른쪽 모니터",
+                            color = when {
+                                chosen -> Color.White
+                                enabled -> Tokens.text
+                                else -> Tokens.subdued.copy(alpha = .62f)
+                            }, fontWeight = FontWeight.SemiBold, fontSize = if (compact) 13.sp else 15.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+    if (!compact) {
+        val hint = when {
+            display == null -> "Mac에서 Front PORTAL을 최신 버전으로 업데이트해 주세요."
+            !display.enabled -> "Mac 앱의 인프라 제어에서 ‘프론트2에서 전환 허용’을 켜 주세요."
+            !display.builtin && !display.right -> "Mac에서 디스플레이 연결과 확장 모드 설정을 확인해 주세요."
+            !display.right -> "외장 모니터를 연결하고 Mac 앱에서 오른쪽 모니터를 지정해 주세요."
+            !display.builtin -> "MacBook을 열고 내장 화면을 켜 주세요."
+            else -> "Mac의 주 화면만 바뀌어요. 모니터의 입력 소스는 그대로예요."
+        }
+        Text(hint, color = Tokens.subdued, fontSize = 13.sp, lineHeight = 19.sp)
     }
 }
 
@@ -222,7 +300,7 @@ internal fun PortalDialog(panel: String, portal: PortalHub, state: PortalState, 
     val clip = state.clip
     if (panel == "pc_controls") {
         ConsoleDialog("미디어 · 볼륨", onDismiss) {
-            if (running) item { PcSelector(state, portal::select) }
+            if (running) item { PcSelector(state, portal) }
             item {
                 MediaButtons(state, portal, false, 56, {}, openHub)
                 Text(if (!running) "동기화 허브를 시작해 주세요." else state.feedback ?: "선택한 PC의 미디어 키를 제어해요.",

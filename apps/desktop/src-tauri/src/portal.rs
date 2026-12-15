@@ -1,6 +1,6 @@
-use super::{AppState, ConnectionConfig, default_name};
+use super::{AppState, ConnectionConfig, default_name, display};
 use front_console_platform::{self as platform, ClipboardItem};
-use front_console_sync::{self as sync, ClipInfo, CommandAck, ControlClient, ControlResponse, MediaCommand, SyncError};
+use front_console_sync::{self as sync, ClipInfo, CommandAck, ControlClient, ControlResponse, ControlCommand, SyncError};
 use serde::Serialize;
 use std::{sync::Arc, time::{Duration, Instant}};
 use tokio::sync::{MutexGuard, Notify};
@@ -14,6 +14,7 @@ pub(super) struct Session {
     clip: Option<ClipInfo>,
     error: Option<String>,
     media_error: Option<String>,
+    pub(super) display_error: Option<String>,
     ack: Option<CommandAck>,
     automatic: automatic::Mirror,
     interrupt: Arc<Notify>,
@@ -34,6 +35,7 @@ pub(super) struct PortalStatus {
     name: String,
     platform: &'static str,
     media_enabled: bool,
+    display: Option<display::DisplayView>,
     clipboard_sync: bool,
     clipboard_message: Option<String>,
     clipboard_error: Option<String>,
@@ -54,16 +56,20 @@ struct ClipSummary {
 }
 
 #[tauri::command]
-pub(super) fn portal_status(state: State<'_, AppState>) -> Result<PortalStatus, String> {
+pub(super) async fn portal_status(state: State<'_, AppState>) -> Result<PortalStatus, String> {
     let config = state.connection()?;
+    let mut display = display::view(&config).await;
     let session = state.portal.lock().map_err(|e| e.to_string())?;
+    if let Some(view) = &mut display {
+        view.error = view.error.take().or_else(|| session.display_error.clone());
+    }
     let clip = session.clip.as_ref().map(|clip| ClipSummary {
         id: clip.id.clone(), kind: clip.kind.clone(), sender: clip.sender.clone(),
         count: clip.files.len(), size: clip.files.iter().map(|f| f.size).sum(), expires_at: clip.expires_at,
     });
     Ok(PortalStatus {
         name: config.name, platform: std::env::consts::OS, media_enabled: config.media_enabled,
-        clipboard_sync: config.clipboard_sync,
+        clipboard_sync: config.clipboard_sync, display,
         clipboard_message: session.automatic.message.clone(),
         clipboard_error: session.automatic.error.clone(),
         online: session.client.is_some(), clip, error: session.error.clone(),
@@ -128,7 +134,8 @@ async fn poll(state: &AppState, config: &ConnectionConfig) -> Result<(ControlCli
             &config.address, &config.fingerprint, &config.device_id, &config.token()?
         ).await.map_err(user_error)?,
     };
-    let result = client.poll(std::env::consts::OS, &config.name, config.media_enabled, ack.as_ref())
+    let display = display::report(config).await;
+    let result = client.poll_with_display(std::env::consts::OS, &config.name, config.media_enabled, display, ack.as_ref())
         .await.map_err(user_error)?;
     Ok((client, result))
 }
@@ -137,27 +144,33 @@ fn allowed(action: &str) -> bool {
     matches!(action, "play_pause" | "previous" | "next" | "volume_up" | "volume_down" | "mute")
 }
 
-async fn dispatch(state: &AppState, generation: u64, command: MediaCommand) -> Result<(), String> {
+async fn dispatch(state: &AppState, generation: u64, command: ControlCommand) -> Result<(), String> {
     let config = state.connection()?;
     if generation != config.generation { return Ok(()); }
     let id = command.id;
-    let prior = state.store.lock().map_err(|e| e.to_string())?.reserve_media(&id)
+    let display_target = display::Target::from_action(&command.action);
+    let prior = state.store.lock().map_err(|e| e.to_string())?.reserve_control(&id)
         .map_err(|e| e.to_string())?;
-    let result = match prior {
-        Some(true) => Ok(()),
-        Some(false) => Err("이 명령은 이미 처리됐어요.".into()),
-        None if !config.media_enabled || !allowed(&command.action) => Err("허용되지 않은 제어 요청이에요.".into()),
-        None => spawn_blocking(move || platform::media_action(&command.action))
+    let result = match (prior, display_target) {
+        (Some(true), _) => Ok(()),
+        (Some(false), _) => Err("이 명령은 이미 처리됐어요.".into()),
+        (None, Some(target)) => display::switch(state, target, Some(generation)).await,
+        (None, None) if !config.media_enabled || !allowed(&command.action) => Err("허용되지 않은 제어 요청이에요.".into()),
+        (None, None) => spawn_blocking(move || platform::media_action(&command.action))
             .await.map_err(|e| e.to_string())?,
     };
     if prior.is_none() && result.is_ok() {
-        state.store.lock().map_err(|e| e.to_string())?.confirm_media(&id).map_err(|e| e.to_string())?;
+        state.store.lock().map_err(|e| e.to_string())?.confirm_control(&id).map_err(|e| e.to_string())?;
     }
     let current = state.config.lock().map_err(|e| e.to_string())?;
     if current.generation == generation {
         let mut session = state.portal.lock().map_err(|e| e.to_string())?;
         session.ack = Some(CommandAck { id, ok: result.is_ok() });
-        session.media_error = result.err();
+        if display_target.is_some() {
+            session.display_error = result.err();
+        } else {
+            session.media_error = result.err();
+        }
     }
     Ok(())
 }

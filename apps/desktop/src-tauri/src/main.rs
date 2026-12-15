@@ -3,10 +3,11 @@
 use front_console_core::{Note, PROTOCOL_VERSION, SyncRequest};
 use front_console_sync::Store;
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf, sync::Mutex};
+use std::{fs, path::PathBuf, sync::{Arc, Mutex}};
 use tauri::{Manager, State, menu::{Menu, MenuItem}, tray::TrayIconBuilder};
 use uuid::Uuid;
 mod portal;
+mod display;
 
 fn default_name() -> String {
     if cfg!(target_os = "macos") { "Mac".into() } else { "Windows".into() }
@@ -26,6 +27,11 @@ struct ConnectionConfig {
     // Opt-in is specific to this PC and pairing, including after an upgrade.
     #[serde(default)]
     clipboard_sync: bool,
+    #[serde(default)]
+    display_enabled: bool,
+    // Local preference, never included in a sync request.
+    #[serde(default)]
+    right_display: Option<String>,
     #[serde(skip)]
     generation: u64,
 }
@@ -34,7 +40,8 @@ impl Default for ConnectionConfig {
     fn default() -> Self {
         Self {
             address: String::new(), fingerprint: String::new(), device_id: String::new(),
-            name: default_name(), media_enabled: default_media(), clipboard_sync: false, generation: 0,
+            name: default_name(), media_enabled: default_media(), clipboard_sync: false,
+            display_enabled: false, right_display: None, generation: 0,
         }
     }
 }
@@ -48,7 +55,7 @@ impl ConnectionConfig {
 
 struct AppState {
     store: Mutex<Store>,
-    config: Mutex<ConnectionConfig>,
+    config: Arc<Mutex<ConnectionConfig>>,
     config_path: PathBuf,
     clipboard_dir: PathBuf,
     portal: Mutex<portal::Session>,
@@ -121,7 +128,7 @@ async fn pair_device(state: State<'_, AppState>, address: String, fingerprint: S
     if verified != token { return Err("저장된 페어링 자격 증명을 다시 읽을 수 없습니다".into()); }
     state.update(ConnectionConfig {
         address: address.trim().into(), fingerprint: fingerprint.trim().into(), device_id: id,
-        clipboard_sync: false, ..config
+        clipboard_sync: false, display_enabled: false, ..config
     })
 }
 
@@ -135,6 +142,7 @@ async fn unlink_device(state: State<'_, AppState>) -> Result<(), String> {
     }
     config.address.clear(); config.fingerprint.clear();
     config.clipboard_sync = false;
+    config.display_enabled = false;
     state.update(config)
 }
 
@@ -174,7 +182,8 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let enabled = window.try_state::<AppState>()
                     .and_then(|state| state.connection().ok())
-                    .is_some_and(|config| config.clipboard_sync);
+                    .is_some_and(|config| config.clipboard_sync ||
+                        (cfg!(target_os = "macos") && config.display_enabled));
                 if enabled && window.hide().is_ok() {
                     api.prevent_close();
                 }
@@ -187,7 +196,7 @@ fn main() {
             let config = fs::read(&config_path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
             let store = Store::open(dir.join("notes.sqlite"))?;
             app.manage(AppState {
-                store: Mutex::new(store), config: Mutex::new(config), config_path,
+                store: Mutex::new(store), config: Arc::new(Mutex::new(config)), config_path,
                 clipboard_dir: dir.join("Clipboard"), portal: Mutex::default(),
                 operation: tokio::sync::Mutex::new(()), wake: tokio::sync::Notify::new(),
                 clipboard_wake: tokio::sync::Notify::new(),
@@ -209,6 +218,7 @@ fn main() {
             list_notes, save_note, delete_note, status, pair_device, unlink_device, sync_now,
             portal::portal_status, portal::set_controls, portal::retry_control, portal::set_clipboard_sync,
             portal::send_clipboard, portal::receive_clipboard, portal::clear_clipboard_share,
+            display::switch_display, display::set_display_target, display::set_display_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("Front PORTAL failed to start");
@@ -225,6 +235,8 @@ mod tests {
         assert_eq!(config.fingerprint, "existing");
         assert!(config.media_enabled);
         assert!(!config.clipboard_sync);
+        assert!(!config.display_enabled);
+        assert!(config.right_display.is_none());
         assert!(!config.name.is_empty());
     }
 
