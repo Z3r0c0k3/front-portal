@@ -11,16 +11,17 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Install required Android SDK packages
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0'
       - run: chmod +x gradlew && ./gradlew :app:assembleDebug :app:testDebugUnitTest --no-daemon
         working-directory: apps/android
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Front-PORTAL-Android
           path: apps/android/app/build-output/outputs/apk/debug/app-debug.apk
@@ -29,8 +30,8 @@ jobs:
   desktop-windows:
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: npm
@@ -41,7 +42,7 @@ jobs:
       - run: cargo test -p front-console-core -p front-console-sync -p front-console-platform --locked
       - run: npm run tauri build -- --bundles nsis
         working-directory: apps/desktop
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Front-PORTAL-Windows
           path: target/release/bundle/nsis/Front PORTAL_*_x64-setup.exe
@@ -50,8 +51,8 @@ jobs:
   desktop-macos-arm:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: npm
@@ -62,6 +63,7 @@ jobs:
         working-directory: apps/desktop
       - run: npm run tauri build -- --bundles app
         working-directory: apps/desktop
+      - run: cargo test --locked --release -p front-console-desktop
       - name: Verify Apple Silicon bundle and package it
         run: |
           app="target/release/bundle/macos/Front PORTAL.app"
@@ -69,7 +71,7 @@ jobs:
           plutil -extract NSLocalNetworkUsageDescription raw "$app/Contents/Info.plist"
           lipo "$app/Contents/MacOS/$exe" -verify_arch arm64
           ditto -c -k --keepParent "$app" Front-PORTAL-macOS.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Front-PORTAL-macOS-arm64
           path: Front-PORTAL-macOS.zip
