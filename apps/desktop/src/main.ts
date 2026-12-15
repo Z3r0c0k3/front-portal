@@ -1,0 +1,278 @@
+import { invoke } from '@tauri-apps/api/core';
+import { enable, disable, isEnabled } from '@tauri-apps/plugin-autostart';
+import './style.css';
+
+type Note = { id: string; body: string; pinned: boolean; checklist: boolean; conflict_of: string | null };
+type Status = { connected: boolean; pending: number; address: string };
+type Clip = { id: string; kind: 'text' | 'image' | 'files'; sender: string; count: number; size: number; expires_at: number };
+type Portal = {
+  online: boolean; name: string; platform: string; media_enabled: boolean;
+  clipboard_sync: boolean; clipboard_message: string | null; clipboard_error: string | null;
+  clip: Clip | null; error: string | null; media_error: string | null;
+};
+
+const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const button = (id: string) => el<HTMLButtonElement>(id);
+const input = (id: string) => el<HTMLInputElement>(id);
+const editor = el<HTMLDialogElement>('editor');
+const body = el<HTMLTextAreaElement>('body');
+let selected: Note | null = null;
+let status: Status = { connected: false, pending: 0, address: '' };
+let portal: Portal | undefined;
+let syncing = false;
+let working = false;
+let lastSync = '';
+let latestRequest = 0;
+
+function message(id: string, text = '', error = false) {
+  const target = el(id);
+  if (target.textContent !== text) target.textContent = text;
+  target.classList.toggle('error', error);
+}
+
+const tabs = document.querySelectorAll<HTMLButtonElement>('[data-tab]');
+function showTab(id: string) {
+  tabs.forEach(tab => {
+    const key = tab.dataset.tab!;
+    el(key).hidden = key !== id;
+    tab.setAttribute('aria-pressed', String(key === id));
+  });
+  if (id === 'infra') void refreshPortal();
+}
+tabs.forEach(tab => tab.onclick = () => showTab(tab.dataset.tab!));
+button('status').onclick = () => showTab('settings');
+
+function renderNotes(notes: Note[]) {
+  el('empty').hidden = notes.length > 0;
+  el('list').replaceChildren(...notes.map(note => {
+    const card = document.createElement('button');
+    card.className = 'note';
+    const content = document.createElement('span');
+    content.textContent = (note.pinned ? '● ' : '') + note.body.slice(0, 120);
+    card.append(content);
+    if (note.conflict_of) {
+      const badge = document.createElement('small');
+      badge.textContent = '충돌 사본';
+      card.append(badge);
+    }
+    card.onclick = () => openEditor(note);
+    return card;
+  }));
+}
+
+function formatSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
+}
+
+// Update only status fields. An in-progress pairing, edit or text selection survives each poll.
+function renderStatus() {
+  const paired = status.connected;
+  const online = paired && !!portal?.online;
+  message('status', !paired ? '연결 전' : online ? '연결됨' : portal?.error ? '연결 확인' : '연결 중');
+  button('status').classList.toggle('online', online);
+  message('summary', status.pending ? `동기화 대기 ${status.pending}건` :
+    !paired ? '프론트2에 연결하면 메모가 공유돼요.' : lastSync ? `${lastSync} 동기화` : '이 컴퓨터에 저장됨');
+  button('sync').disabled = !paired || syncing || working;
+  message('sync', syncing ? '동기화 중…' : '지금 동기화');
+  message('paired', paired ? `저장된 프론트2 주소 · ${status.address}` : '');
+  button('unlink').disabled = working || syncing || !paired;
+  button('pair').disabled = working || syncing;
+  button('rename').disabled = working || !portal;
+  message('device-title', portal?.name || '이 컴퓨터');
+  message('hub', paired ? `프론트2 · ${status.address}` : '연결 설정에서 프론트2와 페어링해 주세요.');
+  button('retry').hidden = !paired || !portal?.error;
+  message('portal-error', portal?.error ?? '', true);
+  message('media-error', portal?.media_error ?? '', true);
+  el('mac-hint').hidden = portal?.platform !== 'macos';
+  input('media').disabled = working || !portal;
+  if (!working) input('media').checked = !!portal?.media_enabled;
+
+  const automatic = !!portal?.clipboard_sync;
+  const problem = automatic && online ? portal?.clipboard_error : null;
+  const toggle = input('clip-sync');
+  toggle.disabled = working || !portal || (!paired && !automatic);
+  if (!working) toggle.checked = automatic;
+  message('clip-mode', !portal ? '확인 중' : !paired ? '페어링 필요' : !automatic ? '수동 전송'
+    : !online ? '연결 대기 중' : problem ? '확인 필요' : '양방향 동기화 중');
+  el('clip-mode').classList.toggle('online', automatic && online && !problem);
+  message('clip-auto-status', problem || (automatic && online ? portal?.clipboard_message ?? '' : ''), !!problem);
+  el('clip-background').hidden = !automatic;
+  const tray = portal?.platform === 'macos' ? '메뉴 막대' : '트레이';
+  message('clip-background', `창을 닫아도 ${tray}에서 동기화해요. 재시작 후에도 사용하려면 연결 설정에서 ‘로그인 시 실행’을 켜세요.`);
+
+  const clip = portal?.clip;
+  if (clip) {
+    const kind = { text: '텍스트', image: '이미지', files: `파일 ${clip.count}개` }[clip.kind];
+    const expires = new Date(clip.expires_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+    message('clip-title', `${clip.sender} · ${kind}`);
+    message('clip-info', `${formatSize(clip.size)} · ${expires} 만료`);
+  } else {
+    message('clip-title', online ? '공유된 항목이 없어요' : '연결을 기다리고 있어요');
+    message('clip-info', 'Mac과 Windows 사이에서 공유하세요.');
+  }
+  button('send').disabled = working || !online;
+  button('receive').disabled = working || !online || !clip;
+  button('clear').disabled = working || !online;
+  button('clear').hidden = !clip;
+}
+
+async function refreshPortal(resetName = false) {
+  const request = ++latestRequest;
+  try {
+    const next = await invoke<Portal>('portal_status');
+    if (request !== latestRequest) return;
+    if (!portal || resetName) input('name').value = next.name;
+    portal = next;
+    renderStatus();
+  } catch (error) {
+    if (request !== latestRequest) return;
+    portal = undefined;
+    renderStatus();
+    message('portal-error', String(error), true);
+  }
+}
+
+async function refreshNotes() {
+  const [notes, current] = await Promise.all([invoke<Note[]>('list_notes'), invoke<Status>('status')]);
+  status = current;
+  renderNotes(notes);
+  renderStatus();
+}
+
+async function sync() {
+  if (syncing || working || !status.connected || editor.open) return;
+  syncing = true;
+  renderStatus();
+  try {
+    await invoke('sync_now');
+    lastSync = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+    message('note-error');
+    await refreshNotes();
+  } catch (error) { message('note-error', `동기화를 마치지 못했어요. ${error}`, true); }
+  finally { syncing = false; renderStatus(); }
+}
+
+function openEditor(note: Note | null) {
+  selected = note;
+  message('editor-title', note ? '메모 편집' : '새 메모');
+  message('edit-error');
+  body.value = note?.body ?? '';
+  input('pinned').checked = !!note?.pinned;
+  input('checklist').checked = !!note?.checklist;
+  button('delete').hidden = !note;
+  editor.showModal();
+  body.focus();
+}
+
+async function finishEdit(remove: boolean) {
+  if (button('save').disabled) return;
+  button('save').disabled = button('delete').disabled = true;
+  try {
+    if (remove && selected) await invoke('delete_note', { id: selected.id });
+    else await invoke('save_note', {
+      id: selected?.id ?? null, body: body.value, pinned: input('pinned').checked, checklist: input('checklist').checked,
+    });
+    editor.close();
+    await refreshNotes();
+    void sync();
+  } catch (error) { message(editor.open ? 'edit-error' : 'note-error', String(error), true); }
+  finally { button('save').disabled = button('delete').disabled = false; }
+}
+button('new').onclick = () => openEditor(null);
+button('cancel').onclick = () => editor.close();
+button('delete').onclick = () => void finishEdit(true);
+el('edit-form').onsubmit = event => { event.preventDefault(); void finishEdit(false); };
+button('sync').onclick = () => void sync();
+
+async function action(target: string, operation: () => Promise<void>) {
+  if (working) return;
+  working = true;
+  renderStatus();
+  message(target, '처리 중…');
+  try {
+    await operation();
+    await refreshPortal(target === 'preferences-result');
+  } catch (error) { message(target, String(error), true); }
+  finally { working = false; renderStatus(); }
+}
+
+el('pair-form').onsubmit = async event => {
+  event.preventDefault();
+  await action('pair-result', async () => {
+    await invoke('pair_device', {
+      address: input('address').value.trim(), fingerprint: input('fingerprint').value.trim(), code: input('code').value.trim(),
+    });
+    input('code').value = '';
+    input('fingerprint').value = '';
+    message('pair-result', '이 컴퓨터를 프론트2에 연결했어요.');
+    message('clip-sync-result');
+    message('clip-result');
+    await refreshNotes();
+  });
+  void sync();
+};
+button('unlink').onclick = () => void action('pair-result', async () => {
+  await invoke('unlink_device');
+  lastSync = '';
+  message('pair-result', '연결을 해제했어요. 메모는 이 컴퓨터에 남아 있어요.');
+  message('clip-sync-result');
+  message('clip-result');
+  message('note-error');
+  await refreshNotes();
+});
+button('retry').onclick = () => void invoke('retry_control').catch(error => message('portal-error', String(error), true));
+input('media').onchange = () => void action('media-result', async () => {
+  await invoke('set_controls', { name: portal?.name, enabled: input('media').checked });
+  message('media-result');
+});
+el('name-form').onsubmit = event => {
+  event.preventDefault();
+  void action('preferences-result', async () => {
+    await invoke('set_controls', { name: input('name').value, enabled: portal?.media_enabled });
+    message('preferences-result', '기기 이름을 저장했어요.');
+  });
+};
+input('autostart').onchange = async () => {
+  const checked = input('autostart').checked;
+  try { if (checked) await enable(); else await disable(); }
+  catch (error) {
+    input('autostart').checked = !checked;
+    message('preferences-result', String(error), true);
+  }
+};
+
+// The webview receives only metadata. Clipboard content stays in native code.
+input('clip-sync').onchange = () => void action('clip-sync-result', async () => {
+  await invoke('set_clipboard_sync', { enabled: input('clip-sync').checked });
+  message('clip-sync-result');
+  message('clip-result');
+});
+button('send').onclick = () => void action('clip-result', async () => {
+  message('clip-result', '내 클립보드를 보내고 있어요…');
+  await invoke('send_clipboard');
+  message('clip-result', '프론트2에 보냈어요.');
+});
+button('receive').onclick = () => void action('clip-result', async () => {
+  const id = portal?.clip?.id;
+  message('clip-result', '클립보드로 가져오고 있어요…');
+  await invoke('receive_clipboard', { id });
+  message('clip-result', '가져왔어요. 원하는 곳에 붙여넣으세요.');
+});
+button('clear').onclick = () => void action('clip-result', async () => {
+  await invoke('clear_clipboard_share', { id: portal?.clip?.id });
+  message('clip-result', '프론트2에서 공유 항목을 지웠어요.');
+});
+
+async function start() {
+  try { input('autostart').checked = await isEnabled(); } catch { input('autostart').checked = false; }
+  try { await Promise.all([refreshNotes(), refreshPortal()]); }
+  catch (error) { message('note-error', String(error), true); }
+  input('address').value = status.address;
+  void sync();
+  setInterval(() => void sync(), 30_000);
+  setInterval(() => { if (!document.hidden && status.connected) void refreshPortal(); }, 1500);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshPortal(); });
+}
+void start();

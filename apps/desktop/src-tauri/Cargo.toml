@@ -1,0 +1,23 @@
+[package]
+name = "front-console-desktop"
+version = "0.7.1"
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+tauri = { version = "=2.13.1", features = ["tray-icon"] }
+front-console-core = { path = "../../../crates/core" }
+front-console-sync = { path = "../../../crates/sync" }
+front-console-platform = { path = "../../../crates/platform" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+uuid.workspace = true
+keyring = { version = "3.6.3", features = ["apple-native", "windows-native"] }
+tauri-plugin-autostart = "=2.7.0"
+tauri-plugin-single-instance = "=2.5.5"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
