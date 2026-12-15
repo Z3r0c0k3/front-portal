@@ -1,0 +1,139 @@
+name: Release
+
+on:
+  workflow_run:
+    workflows: [Build]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "성공한 main Build 실행 ID"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: publish-${{ github.event.workflow_run.id || inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        contains(fromJSON('["push","workflow_dispatch"]'), github.event.workflow_run.event)))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+    steps:
+      # Do not check out or execute code from the build being published.
+      - name: Verify main build and collect all three artifacts
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > run.json
+          jq -e --arg repo "$GH_REPO" '
+            .path == ".github/workflows/build.yml" and .head_repository.full_name == $repo
+            and .head_branch == "main" and (.event == "push" or .event == "workflow_dispatch")
+            and .status == "completed" and .conclusion == "success"
+          ' run.json
+          sha=$(jq -r .head_sha run.json)
+          number=$(jq -r .run_number run.json)
+          tag="build-$number"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --json isDraft,targetCommitish > existing.json 2>/dev/null; then
+            jq -e --arg sha "$sha" '.targetCommitish == $sha' existing.json
+            if jq -e '.isDraft == false' existing.json; then
+              echo "Already published $tag"
+              exit 0
+            fi
+          fi
+          gh run download "$RUN_ID" --name Front-PORTAL-Android --dir android
+          gh run download "$RUN_ID" --name Front-PORTAL-Windows --dir win
+          gh run download "$RUN_ID" --name Front-PORTAL-macOS-arm64 --dir mac
+          mkdir assets
+          files=(win/Front\ PORTAL_*_x64-setup.exe)
+          [[ ${#files[@]} == 1 && -s "${files[0]}" ]]
+          cp "${files[0]}" assets/Front-PORTAL-Windows-x64-setup.exe
+          unzip -tq mac/Front-PORTAL-macOS.zip
+          cp mac/Front-PORTAL-macOS.zip assets/Front-PORTAL-macOS-arm64.zip
+          echo 'prepare=true' >> "$GITHUB_OUTPUT"
+
+      - name: Sign Android with the dedicated release key
+        if: steps.build.outputs.prepare == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.FRONT_PORTAL_ANDROID_KEYSTORE }}
+          KEY_PASSWORD: ${{ secrets.FRONT_PORTAL_ANDROID_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/front-portal.p12"
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$key"
+          unset KEYSTORE_B64
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' | sort -V | tail -1)
+          src=android/app-release-unsigned.apk
+          # Also support the original debug-only builds when republishing by run ID.
+          if [[ ! -f "$src" && -f android/app-debug.apk ]]; then src=android/app-debug.apk; fi
+          test -s "$src"
+          apk=assets/Front-PORTAL-Android.apk
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias front-portal --ks-pass env:KEY_PASSWORD \
+            --v4-signing-enabled false --out "$apk" "$src"
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt" dump badging "$apk" > badging.txt
+          grep -q "^package: name='dev.frontconsole.launcher'" badging.txt
+
+      - name: Publish verified assets together
+        if: steps.build.outputs.prepare == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.build.outputs.tag }}
+          SHA: ${{ steps.build.outputs.sha }}
+        run: |
+          set -euo pipefail
+          latest=true
+          current=$(gh release list --limit 100 --exclude-drafts --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          if [[ "$current" =~ ^build-([0-9]+)$ ]] && (( BASH_REMATCH[1] > ${TAG#build-} )); then latest=false; fi
+          version=$(sed -n "s/^package: .*versionName='\\([^']*\\)'.*/\\1/p" badging.txt)
+          desktop=$(basename win/*_x64-setup.exe | sed 's/^Front PORTAL_//; s/_x64-setup.exe$//')
+          build_type=release
+          if grep -q '^application-debuggable' badging.txt; then build_type=debug; fi
+          cat > notes.md <<EOF
+          | 플랫폼 | 설치 파일 |
+          | --- | --- |
+          | Windows x64 $desktop | Front-PORTAL-Windows-x64-setup.exe |
+          | macOS Apple Silicon $desktop | Front-PORTAL-macOS-arm64.zip |
+          | 프론트2 Android $version ($build_type) | Front-PORTAL-Android.apk |
+
+          Android 릴리스에는 전용 키를 사용합니다. 기존 PC에서 설치한 디버그 앱과 서명이 다르면 삭제하지 말고 [기존 기기 업데이트 안내](https://github.com/$GH_REPO/blob/main/docs/RELEASES.md)를 확인하세요.
+          macOS 앱에는 배포용 Developer ID 서명과 공증이 없습니다.
+
+          [빌드 결과](https://github.com/$GH_REPO/actions/runs/$RUN_ID) · [소스](https://github.com/$GH_REPO/commit/$SHA)
+          EOF
+          (cd assets && sha256sum *.exe *.zip *.apk > SHA256SUMS && sha256sum -c SHA256SUMS)
+          if [[ ! -s existing.json ]]; then
+            gh release create "$TAG" --target "$SHA" --draft --title "Front PORTAL · $TAG" --notes-file notes.md
+          fi
+          gh release upload "$TAG" assets/* --clobber
+          release_id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          gh api "repos/$GH_REPO/releases/$release_id" > uploaded.json
+          jq -e '.assets | length == 4' uploaded.json
+          for f in assets/*; do
+            digest="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
+            jq -e --arg name "${f##*/}" --arg digest "$digest" \
+              'any(.assets[]; .name == $name and .digest == $digest)' uploaded.json
+          done
+          gh release edit "$TAG" --draft=false --latest="$latest" --notes-file notes.md

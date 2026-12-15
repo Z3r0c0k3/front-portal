@@ -4,7 +4,11 @@
 
 **Mac에서 이어서 작업할 때는 [macOS 작업 지시서](docs/MAC_HANDOFF.md)를 먼저 열어 주세요.** 2절에 새 Codex 세션에 붙여 넣을 요청문이 있습니다. Windows와 macOS는 `apps/desktop`과 `crates`를 공유하며, Mac 앱 빌드에는 Android SDK나 개인 API 키가 필요 없습니다.
 
-저장소에는 앱 실행에 필요한 가공된 모델과 음성이 포함됩니다. 원본 모델·녹음, 인증 정보, 기기 백업 및 로컬 빌드 결과물은 제외했습니다. 빌드별 설치 파일은 [GitHub Actions](https://github.com/Z3r0c0k3/front-portal/actions/workflows/build.yml)에서 해당 작업이 성공한 뒤 받을 수 있습니다.
+**[최신 릴리스 다운로드](https://github.com/Z3r0c0k3/front-portal/releases/latest)** · [프론트2 기존 설치본 업데이트 및 자동 배포 안내](docs/RELEASES.md)
+
+`main`의 Windows·macOS·Android 빌드가 모두 성공하면 설치 파일 세 개와 SHA-256 목록을 [Releases](https://github.com/Z3r0c0k3/front-portal/releases)에 함께 게시합니다. 기존 개발용 APK를 쓰는 프론트2는 서명 차이가 있으므로 앱을 삭제하지 말고 업데이트 안내를 먼저 확인하세요.
+
+저장소에는 앱 실행에 필요한 가공된 모델과 음성이 포함됩니다. 원본 모델·녹음, 인증 정보, 기기 백업 및 로컬 빌드 결과물은 제외했습니다.
 
 ## 프론트2 화면 사용법
 

@@ -42,6 +42,7 @@ connection.json
 /tillkit-data/
 /tools/*
 !/tools/figures/
+!/tools/release/
 /ellenjoe-voice/
 /*.glb
 /*.apk
