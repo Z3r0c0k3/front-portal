@@ -36,7 +36,7 @@ internal class WeatherModel(application: Application) : AndroidViewModel(applica
     // Do not reuse a cached Open-Meteo temperature or the old auto-selected Seoul location.
     private val cityKey = stringPreferencesKey("kma_city")
     private val cacheKey = stringPreferencesKey("kma_forecast")
-    private val key = WeatherKey(application)
+    private val key = DeviceSecret(application, "kma-key.bin", "frontconsole.weather.kma")
     var state by mutableStateOf(WeatherState())
         private set
     private var refreshAfter = LocalDateTime.MIN

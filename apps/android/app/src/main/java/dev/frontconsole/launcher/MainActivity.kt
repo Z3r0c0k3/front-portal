@@ -149,7 +149,7 @@ private fun Launcher(model: ConsoleViewModel, activity: ComponentActivity, mode:
         .background(Tokens.background).safeDrawingPadding()) {
         Header(pages.getOrNull(pager.currentPage)?.title ?: "", mode, edit, running, compact,
             onPages = { showPages = true }, onHub = actions.hub,
-            onTheme = { showTheme = true }, onEdit = { edit = !edit })
+            onTheme = { showTheme = true }, onEdit = { edit = !edit }, updates = model.updates)
         if (pages.isNotEmpty()) {
             HorizontalPager(state = pager, userScrollEnabled = !edit, key = { pages[it].id },
                 modifier = Modifier.weight(1f)) { index ->

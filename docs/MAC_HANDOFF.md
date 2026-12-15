@@ -36,6 +36,8 @@ git status --short --branch
 
 ## 3. 로컬 빌드와 실행
 
+다운로드한 이전 앱에 손상 경고가 표시되면 실행을 중단하고 [서명 확인 절차](RELEASES.md)를 따르세요. 새 빌드 스크립트는 앱 전체에 로컬 서명을 적용하고 검증한 후 Finder에 표시합니다.
+
 [Tauri의 macOS 준비 안내](https://v2.tauri.app/start/prerequisites/)에 따라 Xcode 명령줄 도구와 Rust stable을 준비합니다. Xcode 도구가 없으면 `xcode-select --install`을 실행합니다. 저장소의 워크플로는 Node.js 22를 사용하며, Vite 버전에 맞춰 **22.12 이상인 22.x**와 npm을 권장합니다.
 
 ```sh

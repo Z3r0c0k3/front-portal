@@ -1,4 +1,6 @@
-# Front PORTAL 0.8.0 동반 앱
+# Front PORTAL 0.8.1 동반 앱
+
+**연결 설정 → 앱 업데이트**에서 비공개 GitHub 릴리스를 확인하고 설치할 수 있습니다. GitHub CLI로 로그인하거나 저장소 읽기 토큰을 등록하세요. [업데이트 및 Mac 실행 안내](../../docs/RELEASES.md)를 참고하세요.
 
 ## Mac에서 빌드
 

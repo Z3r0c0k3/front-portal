@@ -42,6 +42,7 @@ jobs:
       - run: cargo test -p front-console-core -p front-console-sync -p front-console-platform --locked
       - run: npm run tauri build -- --bundles nsis
         working-directory: apps/desktop
+      - run: cargo test --locked --release -p front-console-desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Front-PORTAL-Windows
@@ -64,13 +65,15 @@ jobs:
       - run: npm run tauri build -- --bundles app
         working-directory: apps/desktop
       - run: cargo test --locked --release -p front-console-desktop
-      - name: Verify Apple Silicon bundle and package it
-        run: |
-          app="target/release/bundle/macos/Front PORTAL.app"
-          exe=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
-          plutil -extract NSLocalNetworkUsageDescription raw "$app/Contents/Info.plist"
-          lipo "$app/Contents/MacOS/$exe" -verify_arch arm64
-          ditto -c -k --keepParent "$app" Front-PORTAL-macOS.zip
+      - name: Sign Apple Silicon app and verify the extracted ZIP
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ github.ref == 'refs/heads/main' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_CERTIFICATE_BASE64: ${{ github.ref == 'refs/heads/main' && secrets.APPLE_CERTIFICATE_BASE64 || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_API_KEY_BASE64: ${{ github.ref == 'refs/heads/main' && secrets.APPLE_API_KEY_BASE64 || '' }}
+          APPLE_API_KEY_ID: ${{ github.ref == 'refs/heads/main' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ github.ref == 'refs/heads/main' && secrets.APPLE_API_ISSUER || '' }}
+        run: bash apps/desktop/package-macos.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Front-PORTAL-macOS-arm64

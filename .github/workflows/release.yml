@@ -96,6 +96,45 @@ jobs:
           "$tools/aapt" dump badging "$apk" > badging.txt
           grep -q "^package: name='dev.frontconsole.launcher'" badging.txt
 
+      - name: Sign per-platform update metadata
+        if: steps.build.outputs.prepare == 'true'
+        env:
+          UPDATE_KEY: ${{ secrets.FRONT_PORTAL_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+          import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
+          import assert from 'node:assert/strict';
+          const build = JSON.parse(readFileSync('run.json', 'utf8')).run_number;
+          const apk = readFileSync('badging.txt', 'utf8');
+          const version = apk.match(/^package: .*versionName='([\d.]+)'/m)?.[1];
+          const code = Number(apk.match(/^package: .*versionCode='(\d+)'/m)?.[1]);
+          const desktop = readdirSync('win').find(n => n.endsWith('_x64-setup.exe'))
+            ?.match(/^Front PORTAL_([\d.]+)_x64-setup\.exe$/)?.[1];
+          assert(Number.isSafeInteger(build) && build > 0 && Number.isSafeInteger(code) && code > 0);
+          function artifact(asset, version) {
+            assert(/^\d+\.\d+\.\d+$/.test(version));
+            const bytes = readFileSync('assets/' + asset);
+            assert(bytes.length > 0);
+            return { version, asset, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+          }
+          const data = Buffer.from(JSON.stringify({
+            schema: 1, build,
+            windows: artifact('Front-PORTAL-Windows-x64-setup.exe', desktop),
+            macos: artifact('Front-PORTAL-macOS-arm64.zip', desktop),
+            android: { ...artifact('Front-PORTAL-Android.apk', version), versionCode: code }
+          }) + '\n');
+          const key = createPrivateKey({ key: Buffer.from(process.env.UPDATE_KEY, 'base64'), format: 'der', type: 'pkcs8' });
+          const pub = createPublicKey(key);
+          assert.equal(pub.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex'),
+            '87233f7810e32913f84c16a2befe7ee88a101eecb9129281891433a1f812c41c');
+          const sig = sign(null, data, key);
+          assert(sig.length === 64 && verify(null, data, pub, sig));
+          writeFileSync('assets/update.json', data);
+          writeFileSync('assets/update.sig', sig);
+          JS
+
       - name: Publish verified assets together
         if: steps.build.outputs.prepare == 'true'
         env:
@@ -118,19 +157,20 @@ jobs:
           | macOS Apple Silicon $desktop | Front-PORTAL-macOS-arm64.zip |
           | 프론트2 Android $version ($build_type) | Front-PORTAL-Android.apk |
 
-          Android 릴리스에는 전용 키를 사용합니다. 기존 PC에서 설치한 디버그 앱과 서명이 다르면 삭제하지 말고 [기존 기기 업데이트 안내](https://github.com/$GH_REPO/blob/main/docs/RELEASES.md)를 확인하세요.
-          macOS 앱에는 배포용 Developer ID 서명과 공증이 없습니다.
+          앱 안에서 **앱 업데이트**를 사용하세요. update.json과 update.sig는 앱이 자동으로 검증합니다.
+          기존 개발용 APK를 사용 중이라면 삭제하지 말고 [서명 전환 및 Mac 실행 안내](https://github.com/$GH_REPO/blob/main/docs/RELEASES.md)를 확인하세요.
+          Mac 앱은 번들 서명을 검사합니다. Apple Developer ID 서명과 공증은 별도 인증 정보가 필요합니다.
 
           [빌드 결과](https://github.com/$GH_REPO/actions/runs/$RUN_ID) · [소스](https://github.com/$GH_REPO/commit/$SHA)
           EOF
-          (cd assets && sha256sum *.exe *.zip *.apk > SHA256SUMS && sha256sum -c SHA256SUMS)
+          (cd assets && sha256sum *.exe *.zip *.apk update.json update.sig > SHA256SUMS && sha256sum -c SHA256SUMS)
           if [[ ! -s existing.json ]]; then
             gh release create "$TAG" --target "$SHA" --draft --title "Front PORTAL · $TAG" --notes-file notes.md
           fi
           gh release upload "$TAG" assets/* --clobber
           release_id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
           gh api "repos/$GH_REPO/releases/$release_id" > uploaded.json
-          jq -e '.assets | length == 4' uploaded.json
+          jq -e '.assets | length == 6' uploaded.json
           for f in assets/*; do
             digest="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
             jq -e --arg name "${f##*/}" --arg digest "$digest" \

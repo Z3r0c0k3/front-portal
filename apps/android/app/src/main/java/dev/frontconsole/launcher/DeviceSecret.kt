@@ -11,10 +11,10 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-// A user-supplied data.go.kr credential stays on this device, outside app backups.
-internal class WeatherKey(context: Context) {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "kma-key.bin"))
-    private val alias = "frontconsole.weather.kma"
+// Keep user credentials encrypted with distinct Android Keystore keys, outside backups.
+internal class DeviceSecret(context: Context, fileName: String, private val alias: String) {
+    private val file = AtomicFile(File(context.noBackupFilesDir, fileName))
+    val exists get() = file.baseFile.exists()
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     fun read(): String? {

@@ -36,6 +36,7 @@ internal enum class Symbol(val path: String) {
     GRID("M4 3 H9 Q10 3 10 4 V9 Q10 10 9 10 H4 Q3 10 3 9 V4 Q3 3 4 3 Z M15 3 H20 Q21 3 21 4 V9 Q21 10 20 10 H15 Q14 10 14 9 V4 Q14 3 15 3 Z M4 14 H9 Q10 14 10 15 V20 Q10 21 9 21 H4 Q3 21 3 20 V15 Q3 14 4 14 Z M15 14 H20 Q21 14 21 15 V20 Q21 21 20 21 H15 Q14 21 14 20 V15 Q14 14 15 14 Z"),
     HUB("M2 9 Q12 0 22 9 M5.5 13 Q12 7 18.5 13 M9 16.5 Q12 14 15 16.5 M11.8 20 H12.2"),
     EDIT("M3 21 L4.4 15.4 L16 3.8 Q18 1.8 20.2 4 Q22.2 6 20.2 8 L8.6 19.6 Z M14 6 L18 10"),
+    UPDATE("M12 3 V15 M6.5 9.5 L12 15 L17.5 9.5 M4 16 V19 Q4 21 6 21 H18 Q20 21 20 19 V16"),
     DOWN("M6 9 L12 15 L18 9"),
     CHECK("M4 12 L9.5 17.5 L20 6.5"),
     SYSTEM("M12 2 A10 10 0 1 0 12 22 A10 10 0 1 0 12 2 Z M12 2 V22"),
@@ -92,7 +93,8 @@ internal fun ThemeDialog(selected: Appearance, onChange: (Appearance) -> Unit, k
 
 @Composable
 internal fun Header(title: String, mode: Appearance, edit: Boolean, running: Boolean, compact: Boolean,
-                    onPages: () -> Unit, onHub: () -> Unit, onTheme: () -> Unit, onEdit: () -> Unit) {
+                    onPages: () -> Unit, onHub: () -> Unit, onTheme: () -> Unit, onEdit: () -> Unit,
+                    updates: AppUpdates? = null) {
     Row(Modifier.fillMaxWidth().height(if (compact) 58.dp else 84.dp)
         .padding(horizontal = if (compact) 10.dp else 18.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
@@ -105,6 +107,7 @@ internal fun Header(title: String, mode: Appearance, edit: Boolean, running: Boo
                 Glyph(Symbol.DOWN, Tokens.subdued, Modifier.size(20.dp))
             }
         }
+        if (updates != null) UpdateButton(updates)
         TextButton(onClick = onHub, contentPadding = PaddingValues(horizontal = 10.dp)) {
             val color = if (running) Tokens.accent else Tokens.subdued
             Glyph(Symbol.HUB, color, Modifier.size(20.dp))

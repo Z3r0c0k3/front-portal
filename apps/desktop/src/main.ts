@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { enable, disable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { renderLayout, type MacDisplay } from './display';
+import { setupUpdates } from './updates';
 import './style.css';
 
 type Note = { id: string; body: string; pinned: boolean; checklist: boolean; conflict_of: string | null };
@@ -34,6 +35,7 @@ function message(id: string, text = '', error = false) {
 
 const tabs = document.querySelectorAll<HTMLButtonElement>('[data-tab]');
 function showTab(id: string) {
+  if (id !== 'settings') input('update-token').value = '';
   tabs.forEach(tab => {
     const key = tab.dataset.tab!;
     el(key).hidden = key !== id;
@@ -163,7 +165,7 @@ async function refreshNotes() {
 }
 
 async function sync() {
-  if (syncing || working || !status.connected || editor.open) return;
+  if (syncing || working || !status.connected || editor.open || el<HTMLDialogElement>('update-progress').open) return;
   syncing = true;
   renderStatus();
   try {
@@ -302,6 +304,7 @@ button('clear').onclick = () => void action('clip-result', async () => {
 });
 
 async function start() {
+  setupUpdates(() => !working && !syncing && !editor.open && !button('save').disabled);
   try { input('autostart').checked = await isEnabled(); } catch { input('autostart').checked = false; }
   try { await Promise.all([refreshNotes(), refreshPortal()]); }
   catch (error) { message('note-error', String(error), true); }

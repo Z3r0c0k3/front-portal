@@ -69,6 +69,16 @@ nav { margin: 21px 0 18px; background: var(--line); padding: 4px; border-radius:
 nav button { background: transparent; color: var(--secondary); padding: 8px 0; border-radius: 10px; }
 nav button[aria-pressed=true] { color: var(--text); background: var(--card); box-shadow: 0 1px 3px #0016360f; }
 nav button, .actions button { flex: 1; }
+#update-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  font-size: 10px;
+  vertical-align: 1px;
+  background: var(--accent);
+  color: var(--card);
+}
 .heading { margin: 0 0 14px; }
 .heading > div, .clip > div { min-width: 0; overflow-wrap: anywhere; }
 .card, .note, dialog { border-radius: 18px; padding: 18px; background: var(--card); color: var(--text); }
@@ -116,6 +126,18 @@ input:disabled { opacity: .5; cursor: default; }
 form { display: grid; gap: 12px; }
 #pair-form { margin-top: 10px; }
 #name-form { margin-bottom: 15px; }
+#updates .row { cursor: auto; }
+#update-current { margin-top: 2px; font-variant-numeric: tabular-nums; }
+#update-offer { background: var(--tint); padding: 12px; margin-top: 12px; border-radius: 13px; }
+#update-version { font-size: 14px; color: var(--accent); }
+#update-install { background: var(--accent); color: var(--card); }
+#update-access { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+#update-access summary { cursor: pointer; color: var(--secondary); font-size: 12px; font-weight: 600; }
+#update-source { float: right; color: var(--accent); }
+#update-access summary + p, #update-token-form, #update-clear { margin-top: 10px; }
+#update-token-form { gap: 6px; }
+#update-progress { max-width: 340px; }
+#update-progress progress { width: 100%; display: block; margin-top: 15px; accent-color: var(--button); }
 dialog { width: min(92%, 520px); border: 0; padding: 22px; }
 dialog::backdrop { background: #07162766; }
 textarea { height: min(42vh, 300px); resize: vertical; }

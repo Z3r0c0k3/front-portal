@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 
@@ -41,10 +42,12 @@ internal fun ConsoleDialog(
     title: String, onDismiss: () -> Unit,
     action: String = "닫기", enabled: Boolean = true,
     onConfirm: (() -> Unit)? = null,
+    secure: Boolean = false,
     content: LazyListScope.() -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(
-        usePlatformDefaultWidth = false, decorFitsSystemWindows = false
+        usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+        securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
     )) {
         Surface(
             modifier = Modifier.safeDrawingPadding().imePadding().padding(16.dp)

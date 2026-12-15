@@ -17,8 +17,10 @@ android {
         applicationId = "dev.frontconsole.launcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.8.3"
+        versionCode = 14
+        versionName = "0.8.4"
+        val releaseBuild = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull() ?: 0
+        buildConfigField("int", "RELEASE_BUILD", releaseBuild.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes { release { isMinifyEnabled = false } }
@@ -27,7 +29,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     packaging { resources.pickFirsts += setOf("META-INF/LICENSE.md", "META-INF/NOTICE.md") }
 }
 

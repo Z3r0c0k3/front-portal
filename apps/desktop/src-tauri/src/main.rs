@@ -8,6 +8,8 @@ use tauri::{Manager, State, menu::{Menu, MenuItem}, tray::TrayIconBuilder};
 use uuid::Uuid;
 mod portal;
 mod display;
+mod installer;
+mod update;
 
 fn default_name() -> String {
     if cfg!(target_os = "macos") { "Mac".into() } else { "Windows".into() }
@@ -195,6 +197,7 @@ fn main() {
             let config_path = dir.join("connection.json");
             let config = fs::read(&config_path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
             let store = Store::open(dir.join("notes.sqlite"))?;
+            app.manage(update::Updater::default());
             app.manage(AppState {
                 store: Mutex::new(store), config: Arc::new(Mutex::new(config)), config_path,
                 clipboard_dir: dir.join("Clipboard"), portal: Mutex::default(),
@@ -219,6 +222,8 @@ fn main() {
             portal::portal_status, portal::set_controls, portal::retry_control, portal::set_clipboard_sync,
             portal::send_clipboard, portal::receive_clipboard, portal::clear_clipboard_share,
             display::switch_display, display::set_display_target, display::set_display_enabled,
+            update::update_status, update::set_update_token, update::clear_update_token,
+            update::check_update, update::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("Front PORTAL failed to start");

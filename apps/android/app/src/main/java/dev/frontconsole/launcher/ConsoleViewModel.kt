@@ -14,6 +14,7 @@ import java.util.UUID
 class ConsoleViewModel(application: Application) : AndroidViewModel(application) {
     internal val repo = ConsoleRepository(application)
     internal val hub = HubServer(repo, application)
+    internal val updates = AppUpdates(application, viewModelScope)
     internal val appearance = repo.appearance.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     internal val keepScreenOn = repo.keepScreenOn.stateIn(viewModelScope, SharingStarted.Eagerly, true)
     internal fun setKeepScreenOn(enabled: Boolean) = viewModelScope.launch { repo.setKeepScreenOn(enabled) }
