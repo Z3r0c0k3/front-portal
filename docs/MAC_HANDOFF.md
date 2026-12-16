@@ -89,7 +89,8 @@ macOS 15 이상에서 프론트2에 처음 연결할 때 로컬 네트워크 접
 
 | 증상 | 먼저 볼 곳 |
 | --- | --- |
-| 연결 실패 | [프로토콜](PROTOCOL.md)의 TCP 8443·8444 연결 경로, 프론트2 화면의 현재 지문과 코드 만료 여부를 확인합니다. 인증서 검증을 유지합니다. |
+| 10년 인증서 오류 | Mac 앱을 0.8.2 이상으로 업데이트합니다. 프론트2 인증서 재발급이나 키체인 신뢰 설정 변경은 필요 없습니다. 이미 연결했다면 그대로 동기화하고, 첫 페어링에 실패했다면 프론트2에 표시되는 현재 일회용 코드를 사용합니다. |
+| 연결 실패 | [프로토콜](PROTOCOL.md)의 TCP 8443·8444 연결 경로, 두 기기의 날짜와 시각, 프론트2 화면의 현재 지문과 코드 만료 여부를 확인합니다. 환경 변수 `FRONT_HUB_IP`와 `FRONT_HUB_FINGERPRINT`에 프론트2 화면의 주소와 지문을 설정하고 `cargo test --locked -p front-console-sync --test live_hub_tls -- --ignored`로 페어링 없이 TLS 연결을 검사할 수 있습니다. |
 | 재시작 후 연결 소실 | [Tauri 진입점](../apps/desktop/src-tauri/src/main.rs)에서 키체인 서비스 `front-console`, [번들 설정](../apps/desktop/src-tauri/tauri.conf.json)에서 식별자 `dev.frontconsole.companion`을 확인합니다. `connection.json`, `notes.sqlite`, `Clipboard/`는 앱 데이터 폴더에 있습니다. |
 | 미디어·클립보드 | [미디어 키](../crates/platform/src/media.rs), [NSPasteboard 변경 감지](../crates/platform/src/clipboard/watch.rs), [자동 전송](../apps/desktop/src-tauri/src/portal/automatic.rs)과 [실제 화면](../apps/desktop/src/main.ts)을 확인합니다. |
 | 주 화면 | [화면 선택과 허용 설정](../apps/desktop/src-tauri/src/display.rs), [Core Graphics 적용](../crates/platform/src/display/macos.rs), [배치도](../apps/desktop/src/display.ts)를 확인합니다. 모니터 자체의 입력 전환은 별도입니다. |

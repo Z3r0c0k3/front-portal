@@ -1,5 +1,5 @@
 //! Authenticated local controls. Clipboard bytes never go through the webview.
-use super::{PROTOCOL_VERSION, SyncError, pinned_client};
+use super::{HUB_ORIGIN, PROTOCOL_VERSION, SyncError, pinned_client};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -13,7 +13,6 @@ const CHUNK: usize = 512 * 1024;
 #[derive(Clone)]
 pub struct ControlClient {
     client: reqwest::Client,
-    url: String,
     device_id: String,
     token: String,
 }
@@ -121,7 +120,6 @@ impl ControlClient {
     ) -> Result<Self, SyncError> {
         Ok(Self {
             client: pinned_client(address, fingerprint).await?,
-            url: format!("https://{address}:8443"),
             device_id: device_id.into(),
             token: token.into(),
         })
@@ -131,7 +129,7 @@ impl ControlClient {
         body["version"] = json!(PROTOCOL_VERSION);
         body["device_id"] = json!(self.device_id);
         body["token"] = json!(self.token);
-        let mut response = self.client.post(format!("{}{path}", self.url)).json(&body).send().await?;
+        let mut response = self.client.post(format!("{HUB_ORIGIN}{path}")).json(&body).send().await?;
         match response.status() {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(SyncError::Unpaired),
             StatusCode::NOT_FOUND if path == "/control/poll" => return Err(SyncError::Unsupported),

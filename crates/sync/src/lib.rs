@@ -1,11 +1,13 @@
 use front_console_core::{Change, Event, Note, PROTOCOL_VERSION, SyncRequest, SyncResponse};
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
-use std::{net::SocketAddr, path::Path, time::Duration};
+use std::path::Path;
 use thiserror::Error;
 use uuid::Uuid;
 
 mod control;
+mod hub_tls;
+use hub_tls::HUB_ORIGIN;
+pub use hub_tls::pinned_client;
 pub use control::{ClipFile, ClipInfo, CommandAck, ControlClient, ControlCommand, ControlResponse, DisplayStatus, FileInfo, MainDisplay};
 
 #[derive(Debug, Error)]
@@ -147,30 +149,9 @@ impl Store {
     }
 }
 
-fn normalize_fingerprint(value: &str) -> String {
-    value.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_ascii_lowercase()
-}
-
-pub async fn pinned_client(address: &str, fingerprint: &str) -> Result<reqwest::Client, SyncError> {
-    let addr: SocketAddr = format!("{address}:8444").parse().map_err(|_| SyncError::Address)?;
-    let cert_url = format!("http://{addr}/certificate");
-    let pem_text = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
-        .no_proxy().timeout(Duration::from_secs(6)).build()?
-        .get(cert_url).send().await?.error_for_status()?.text().await?;
-    let pem = pem::parse(&pem_text).map_err(|_| SyncError::Certificate)?;
-    let observed = hex::encode(Sha256::digest(pem.contents()));
-    if observed != normalize_fingerprint(fingerprint) { return Err(SyncError::Fingerprint); }
-    let cert = reqwest::Certificate::from_der(pem.contents())?;
-    Ok(reqwest::Client::builder().tls_built_in_root_certs(false).add_root_certificate(cert)
-        .redirect(reqwest::redirect::Policy::none()).no_proxy().https_only(true)
-        // The key is pinned out of band. The phone's LAN IP can change and is not in its certificate.
-        .danger_accept_invalid_hostnames(true)
-        .timeout(Duration::from_secs(10)).build()?)
-}
-
 pub async fn pair(address: &str, fingerprint: &str, device_id: &str, code: &str) -> Result<String, SyncError> {
     let client = pinned_client(address, fingerprint).await?;
-    let response = client.post(format!("https://{address}:8443/pair"))
+    let response = client.post(format!("{HUB_ORIGIN}/pair"))
         .json(&serde_json::json!({ "device_id": device_id, "code": code }))
         .send().await?;
     if response.status() == reqwest::StatusCode::FORBIDDEN { return Err(SyncError::PairingCode); }
@@ -181,7 +162,7 @@ pub async fn pair(address: &str, fingerprint: &str, device_id: &str, code: &str)
 
 pub async fn exchange(address: &str, fingerprint: &str, request: &SyncRequest) -> Result<SyncResponse, SyncError> {
     let client = pinned_client(address, fingerprint).await?;
-    let response = client.post(format!("https://{address}:8443/sync"))
+    let response = client.post(format!("{HUB_ORIGIN}/sync"))
         .json(request).send().await?.error_for_status()?;
     let body: SyncResponse = response.json().await?;
     if body.version != PROTOCOL_VERSION { return Err(SyncError::Version); }

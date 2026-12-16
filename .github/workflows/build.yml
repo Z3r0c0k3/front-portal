@@ -42,7 +42,7 @@ jobs:
       - run: cargo test -p front-console-core -p front-console-sync -p front-console-platform --locked
       - run: npm run tauri build -- --bundles nsis
         working-directory: apps/desktop
-      - run: cargo test --locked --release -p front-console-desktop
+      - run: cargo test --locked --release -p front-console-desktop -p front-console-sync
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Front-PORTAL-Windows
@@ -64,7 +64,7 @@ jobs:
         working-directory: apps/desktop
       - run: npm run tauri build -- --bundles app
         working-directory: apps/desktop
-      - run: cargo test --locked --release -p front-console-desktop
+      - run: cargo test --locked --release -p front-console-desktop -p front-console-sync
       - name: Sign Apple Silicon app and verify the extracted ZIP
         env:
           APPLE_SIGNING_IDENTITY: ${{ github.ref == 'refs/heads/main' && secrets.APPLE_SIGNING_IDENTITY || '' }}
