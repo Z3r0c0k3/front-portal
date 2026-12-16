@@ -6,6 +6,8 @@ use image::{
 use std::{io::Cursor, path::Path, sync::Mutex};
 
 mod files;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(test)]
 mod tests;
 mod watch;
@@ -68,20 +70,24 @@ fn reader(clipboard: &mut Clipboard, expected: Option<u64>) -> Result<arboard::G
 }
 
 fn snapshot(clipboard: &mut Clipboard, expected: Option<u64>) -> Result<ClipboardItem, String> {
-    match reader(clipboard, expected)?.file_list() {
-        Ok(paths) if !paths.is_empty() => {
-            if !current(expected)? {
-                return Err(UNSUPPORTED.into());
-            }
-            let item = ClipboardItem {
-                kind: "files".into(),
-                files: files::read(&paths)?,
-            };
-            check_item(&item)?;
-            return Ok(item);
-        }
-        Ok(_) | Err(Error::ContentNotAvailable) => {}
+    #[cfg(windows)]
+    let paths = match reader(clipboard, expected)?.file_list() {
+        Ok(paths) if !paths.is_empty() => Some(paths),
+        Ok(_) | Err(Error::ContentNotAvailable) => None,
         Err(_) => return Err(BUSY.into()),
+    };
+    #[cfg(target_os = "macos")]
+    let paths = macos::file_paths(&objc2_app_kit::NSPasteboard::generalPasteboard())?;
+    if let Some(paths) = paths {
+        if !current(expected)? {
+            return Err(UNSUPPORTED.into());
+        }
+        let item = ClipboardItem {
+            kind: "files".into(),
+            files: files::read(&paths)?,
+        };
+        check_item(&item)?;
+        return Ok(item);
     }
     // Some Mac apps place only public.png on the pasteboard. arboard reads TIFF.
     #[cfg(target_os = "macos")]

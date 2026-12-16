@@ -1,4 +1,4 @@
-use super::{BUSY, ClipboardItem, EMPTY, UNSUPPORTED, files};
+use super::{BUSY, ClipboardItem, EMPTY, UNSUPPORTED};
 
 #[cfg(windows)]
 pub(super) fn revision() -> Result<u64, String> {
@@ -60,10 +60,18 @@ fn private_type(name: &str) -> bool {
 
 #[cfg(target_os = "macos")]
 pub(super) fn shareable() -> Result<bool, String> {
+    use objc2::{runtime::NSObjectProtocol, sel};
+    use objc2_app_kit::NSPasteboardAccessBehavior;
+
     let board = objc2_app_kit::NSPasteboard::generalPasteboard();
-    let Some(types) = board.types() else {
-        return Ok(false);
-    };
+    if board.respondsToSelector(sel!(accessBehavior))
+        && board.accessBehavior() == NSPasteboardAccessBehavior::AlwaysDeny
+    {
+        return Err("Mac에서 클립보드 읽기를 차단했어요. 시스템 설정에서 Front PORTAL의 클립보드 접근을 확인한 뒤 다시 복사해 주세요.".into());
+    }
+    // A provider may still be preparing the selected files. Retry a failed
+    // query instead of consuming this revision as a protected item.
+    let types = board.types().ok_or(BUSY)?;
     Ok(types.count() > 0
         && !(0..types.count()).any(|i| private_type(&types.objectAtIndex(i).to_string())))
 }
@@ -83,14 +91,7 @@ pub(super) fn snapshot_if_current(
     }
     match item {
         Ok(item) => Ok(Some(item)),
-        Err(error)
-            if matches!(
-                error.as_str(),
-                EMPTY | UNSUPPORTED | files::UNSUPPORTED_FILE
-            ) =>
-        {
-            Ok(None)
-        }
+        Err(error) if matches!(error.as_str(), EMPTY | UNSUPPORTED) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -161,14 +162,16 @@ mod tests {
 
     #[test]
     fn empty_or_unsupported_items_are_skipped_and_busy_is_retryable() {
-        for reason in [EMPTY, UNSUPPORTED, files::UNSUPPORTED_FILE] {
+        for reason in [EMPTY, UNSUPPORTED] {
             assert!(
                 snapshot_if_current(1, || Ok(1), || Ok(true), || Err(reason.into()))
                     .unwrap()
                     .is_none()
             );
         }
-        let result = snapshot_if_current(1, || Ok(1), || Ok(true), || Err(BUSY.into()));
-        assert_eq!(result.err().as_deref(), Some(BUSY));
+        for reason in [BUSY, super::super::files::UNSUPPORTED_FILE] {
+            let result = snapshot_if_current(1, || Ok(1), || Ok(true), || Err(reason.into()));
+            assert_eq!(result.err().as_deref(), Some(reason));
+        }
     }
 }

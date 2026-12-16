@@ -20,6 +20,9 @@ struct Pc<'a> {
     writes: Cell<usize>,
     downloads: Cell<usize>,
     race: Cell<bool>,
+    time: Cell<Instant>,
+    incomplete: Cell<bool>,
+    lose_commit_response: Cell<bool>,
 }
 
 impl<'a> Pc<'a> {
@@ -33,12 +36,19 @@ impl<'a> Pc<'a> {
             writes: Cell::new(0),
             downloads: Cell::new(0),
             race: Cell::new(false),
+            time: Cell::new(Instant::now()),
+            incomplete: Cell::new(false),
+            lose_commit_response: Cell::new(false),
         }
     }
 
     fn copy(&self, item: Option<ClipboardItem>) {
         self.revision.set(self.revision.get() + 1);
         self.local.replace(item);
+    }
+
+    fn advance(&self, seconds: u64) {
+        self.time.set(self.time.get() + Duration::from_secs(seconds));
     }
 
     async fn poll(&self, mirror: &mut Mirror) {
@@ -59,6 +69,10 @@ impl<'a> Pc<'a> {
 }
 
 impl ClipboardIo for Pc<'_> {
+    fn now(&self) -> Instant {
+        self.time.get()
+    }
+
     async fn revision(&self) -> Result<u64, String> {
         Ok(self.revision.get())
     }
@@ -75,6 +89,9 @@ impl ClipboardIo for Pc<'_> {
         }
         if self.hub.busy.get() {
             return Err(SyncError::UploadBusy);
+        }
+        if self.incomplete.replace(false) {
+            return Err(SyncError::UploadIncomplete);
         }
         self.hub.sends.set(self.hub.sends.get() + 1);
         let id = format!("clip-{}", self.hub.sends.get());
@@ -93,6 +110,9 @@ impl ClipboardIo for Pc<'_> {
                 .collect(),
         };
         self.hub.item.replace(Some((clip, item)));
+        if self.lose_commit_response.replace(false) {
+            return Err(SyncError::InvalidResponse);
+        }
         Ok(id)
     }
 
@@ -174,13 +194,13 @@ async fn emulator_mirror() {
     let (mut a, mut b) = (Mirror::default(), Mirror::default());
     win.poll(&mut a).await;
     mac.poll(&mut b).await;
-    for i in 0..3 {
+    for i in 0..4 {
         let data = match i {
             0 => sample("text", "동기화 🎵".as_bytes()),
             1 => sample("image", include_bytes!("../../../icons/icon.png")),
             _ => sample("files", &vec![255; 1_048_737]),
         };
-        let (sender, receiver, x, y) = if i == 1 {
+        let (sender, receiver, x, y) = if i % 2 == 1 {
             (&mac, &win, &mut b, &mut a)
         } else {
             (&win, &mac, &mut a, &mut b)
@@ -203,7 +223,7 @@ async fn both_directions_forward_once_without_reflecting_back() {
     let (mut a, mut b) = (Mirror::default(), Mirror::default());
     windows.poll(&mut a).await;
     mac.poll(&mut b).await;
-    for (index, kind) in ["text", "image", "files"].into_iter().enumerate() {
+    for (index, kind) in ["text", "image", "files", "files"].into_iter().enumerate() {
         let data = match kind {
             "image" => sample(kind, include_bytes!("../../../icons/icon.png")),
             "files" => sample(kind, &vec![255; 524_333]),
@@ -223,7 +243,7 @@ async fn both_directions_forward_once_without_reflecting_back() {
         assert_eq!(hub.sends.get(), index as u64 + 1);
         assert_eq!(windows.writes.get() + mac.writes.get(), index + 1);
     }
-    assert_eq!(windows.reads.get() + mac.reads.get(), 3);
+    assert_eq!(windows.reads.get() + mac.reads.get(), 4);
 }
 
 #[tokio::test]
@@ -299,14 +319,134 @@ async fn busy_retries_are_bounded_and_next_copy_recovers() {
     pc.poll(&mut mirror).await;
     hub.busy.set(true);
     pc.copy(Some(sample("text", b"busy")));
-    for _ in 0..5 {
+    for _ in 0..120 {
         pc.poll(&mut mirror).await;
+        pc.advance(1);
     }
-    assert_eq!(pc.reads.get(), 3);
+    assert!(pc.reads.get() < 12);
     assert!(mirror.error.is_some());
     hub.busy.set(false);
+    pc.poll(&mut mirror).await;
+    assert_eq!(hub.sends.get(), 0);
     pc.copy(Some(sample("text", b"again")));
     pc.poll(&mut mirror).await;
     assert!(mirror.error.is_none());
     assert_eq!(hub.sends.get(), 1);
+}
+
+#[tokio::test]
+async fn mac_file_waits_for_abandoned_upload_without_reading_on_every_poll() {
+    let hub = Hub::default();
+    let (mac, windows) = (Pc::new(&hub), Pc::new(&hub));
+    let (mut source, mut sink) = (Mirror::default(), Mirror::default());
+    mac.poll(&mut source).await;
+    windows.poll(&mut sink).await;
+    let item = sample("files", b"from mac");
+    mac.copy(Some(item.clone()));
+    for second in 0..110 {
+        hub.busy.set(second < 90);
+        mac.poll(&mut source).await;
+        windows.poll(&mut sink).await;
+        mac.advance(1);
+    }
+    assert_eq!(hub.sends.get(), 1);
+    assert!(mac.reads.get() < 12);
+    assert!(windows.local.borrow().as_ref() == Some(&item));
+    assert!(source.error.is_none());
+}
+
+#[tokio::test]
+async fn newer_remote_or_local_copy_supersedes_queued_upload() {
+    let hub = Hub::default();
+    let pc = Pc::new(&hub);
+    let mut mirror = Mirror::default();
+    pc.poll(&mut mirror).await;
+    hub.busy.set(true);
+    pc.copy(Some(sample("files", b"old local")));
+    pc.poll(&mut mirror).await;
+    hub.busy.set(false);
+    let remote = sample("text", b"new remote");
+    pc.send(remote.clone()).await.unwrap();
+    pc.poll(&mut mirror).await;
+    pc.advance(20);
+    pc.poll(&mut mirror).await;
+    assert!(pc.local.borrow().as_ref() == Some(&remote));
+    assert_eq!(hub.sends.get(), 1);
+
+    hub.busy.set(true);
+    pc.copy(Some(sample("files", b"old local")));
+    pc.poll(&mut mirror).await;
+    hub.busy.set(false);
+    let newer = sample("files", b"new local");
+    pc.copy(Some(newer.clone()));
+    pc.poll(&mut mirror).await;
+    assert!(hub.item.borrow().as_ref().unwrap().1 == newer);
+    assert_eq!(hub.sends.get(), 2);
+}
+
+#[tokio::test]
+async fn reconnect_drops_queued_upload_and_does_not_read_old_clipboard() {
+    let hub = Hub::default();
+    let pc = Pc::new(&hub);
+    let mut mirror = Mirror::default();
+    pc.poll(&mut mirror).await;
+    hub.busy.set(true);
+    pc.copy(Some(sample("files", b"interrupted")));
+    pc.poll(&mut mirror).await;
+    assert!(mirror.busy.is_some());
+    mirror = Mirror::default();
+    hub.busy.set(false);
+    pc.advance(30);
+    pc.poll(&mut mirror).await;
+    pc.poll(&mut mirror).await;
+    assert_eq!(pc.reads.get(), 1);
+    assert_eq!(hub.sends.get(), 0);
+}
+
+#[tokio::test]
+async fn interrupted_precommit_retries_only_if_still_current() {
+    for superseded in [false, true] {
+        let hub = Hub::default();
+        let pc = Pc::new(&hub);
+        let mut mirror = Mirror::default();
+        pc.poll(&mut mirror).await;
+        pc.incomplete.set(true);
+        let local = sample("files", b"local");
+        pc.copy(Some(local.clone()));
+        pc.poll(&mut mirror).await;
+        assert_eq!(hub.sends.get(), 0);
+        let expected = if superseded {
+            let remote = sample("files", b"remote");
+            pc.send(remote.clone()).await.unwrap();
+            remote
+        } else {
+            local
+        };
+        pc.poll(&mut mirror).await;
+        pc.poll(&mut mirror).await;
+        assert!(pc.local.borrow().as_ref() == Some(&expected));
+        assert!(hub.item.borrow().as_ref().unwrap().1 == expected);
+        assert_eq!(hub.sends.get(), 1);
+        assert!(mirror.error.is_none());
+    }
+}
+
+#[tokio::test]
+async fn lost_commit_is_not_replayed_and_warning_survives_following_polls() {
+    let hub = Hub::default();
+    let pc = Pc::new(&hub);
+    let mut mirror = Mirror::default();
+    pc.poll(&mut mirror).await;
+    pc.lose_commit_response.set(true);
+    pc.copy(Some(sample("files", b"uncertain")));
+    for _ in 0..4 {
+        pc.poll(&mut mirror).await;
+        assert!(mirror.error.is_some());
+    }
+    assert_eq!(hub.sends.get(), 1);
+    assert_eq!(pc.downloads.get(), 0);
+    pc.copy(Some(sample("files", b"new")));
+    pc.poll(&mut mirror).await;
+    assert!(mirror.error.is_none());
+    assert_eq!(hub.sends.get(), 2);
 }

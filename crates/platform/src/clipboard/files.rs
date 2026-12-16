@@ -11,6 +11,17 @@ pub(super) const UNSUPPORTED_FILE: &str = "폴더와 링크를 제외한 로컬 
 const READ_ERROR: &str = "복사된 파일을 읽지 못했어요.";
 const WRITE_ERROR: &str = "전송받은 파일을 저장하지 못했어요.";
 
+fn read_error(error: std::io::Error) -> &'static str {
+    match error.kind() {
+        #[cfg(target_os = "macos")]
+        std::io::ErrorKind::PermissionDenied =>
+            "파일을 읽을 권한이 없어요. Mac의 시스템 설정 → 개인정보 보호 및 보안 → 파일 및 폴더에서 Front PORTAL의 접근을 확인한 뒤 다시 복사해 주세요.",
+        std::io::ErrorKind::NotFound =>
+            "원본 파일을 찾을 수 없어요. 파일을 이 컴퓨터에 내려받은 뒤 다시 복사해 주세요.",
+        _ => READ_ERROR,
+    }
+}
+
 /// Accept only a portable basename, including when a Mac stages a Windows upload.
 pub(super) fn check_name(name: &str) -> Result<(), String> {
     if name.chars().count() > 200 || name.encode_utf16().count() > 255 {
@@ -83,7 +94,7 @@ pub(super) fn read(paths: &[PathBuf]) -> Result<Vec<ClipFile>, String> {
             .and_then(|s| s.to_str())
             .ok_or(INVALID_NAME)?;
         check_name(name)?;
-        let meta = fs::symlink_metadata(path).map_err(|_| READ_ERROR)?;
+        let meta = fs::symlink_metadata(path).map_err(read_error)?;
         if !meta.is_file() {
             return Err(UNSUPPORTED_FILE.into());
         }
@@ -93,10 +104,10 @@ pub(super) fn read(paths: &[PathBuf]) -> Result<Vec<ClipFile>, String> {
         // The file may have grown since the metadata check.
         let mut bytes = Vec::new();
         File::open(path)
-            .map_err(|_| READ_ERROR)?
+            .map_err(read_error)?
             .take(remaining as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| READ_ERROR)?;
+            .map_err(read_error)?;
         remaining = remaining.checked_sub(bytes.len()).ok_or(OVERSIZE)?;
         files.push(ClipFile {
             name: name.into(),

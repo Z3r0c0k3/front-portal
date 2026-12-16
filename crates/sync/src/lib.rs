@@ -28,6 +28,8 @@ pub enum SyncError {
     Expired,
     #[error("다른 기기에서 클립보드를 보내고 있어요. 잠시 후 다시 시도해 주세요.")]
     UploadBusy,
+    #[error("공유를 마치기 전에 전송이 끊겼어요. 연결을 확인하고 다시 보내 주세요.")]
+    UploadIncomplete,
     #[error("클립보드 형식이나 파일 이름을 확인해 주세요. 파일은 최대 16개, 총 32 MiB까지 보낼 수 있어요.")]
     InvalidClip,
     #[error("프론트2 응답을 확인할 수 없어 전송을 중단했어요.")]

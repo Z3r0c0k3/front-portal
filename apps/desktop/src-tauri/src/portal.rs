@@ -17,16 +17,32 @@ pub(super) struct Session {
     pub(super) display_error: Option<String>,
     ack: Option<CommandAck>,
     automatic: automatic::Mirror,
+    uploading: bool,
     interrupt: Arc<Notify>,
     last_poll: Option<Instant>,
 }
 
 impl Session {
+    fn begin_auto_upload(&mut self, interrupt: &Arc<Notify>) -> Result<(), SyncError> {
+        if !Arc::ptr_eq(interrupt, &self.interrupt) {
+            return Err(SyncError::Expired);
+        }
+        self.uploading = true;
+        Ok(())
+    }
+
     fn disconnect_clipboard(&mut self) {
         self.interrupt.notify_one();
         self.interrupt = Arc::default();
         self.last_poll = None;
+        let warning = if self.uploading {
+            Some("전송 중에 연결이 끊겼어요. 공유 항목을 확인하고 파일이 없으면 다시 보내 주세요.".into())
+        } else {
+            self.automatic.error.take()
+        };
+        self.uploading = false;
         self.automatic = automatic::Mirror::default();
+        self.automatic.error = warning;
     }
 }
 
@@ -37,6 +53,7 @@ pub(super) struct PortalStatus {
     media_enabled: bool,
     display: Option<display::DisplayView>,
     clipboard_sync: bool,
+    clipboard_uploading: bool,
     clipboard_message: Option<String>,
     clipboard_error: Option<String>,
     online: bool,
@@ -69,7 +86,7 @@ pub(super) async fn portal_status(state: State<'_, AppState>) -> Result<PortalSt
     });
     Ok(PortalStatus {
         name: config.name, platform: std::env::consts::OS, media_enabled: config.media_enabled,
-        clipboard_sync: config.clipboard_sync, display,
+        clipboard_sync: config.clipboard_sync, clipboard_uploading: session.uploading, display,
         clipboard_message: session.automatic.message.clone(),
         clipboard_error: session.automatic.error.clone(),
         online: session.client.is_some(), clip, error: session.error.clone(),
@@ -256,6 +273,7 @@ pub(super) async fn run_clipboard(app: AppHandle) {
         mirror.step(&io, clip.as_ref()).await;
         let Ok(mut session) = state.portal.lock() else { return };
         if Arc::ptr_eq(&session.interrupt, &interrupt) {
+            session.uploading = false;
             session.automatic = mirror;
         }
     }
@@ -339,6 +357,19 @@ pub(super) async fn clear_clipboard_share(state: State<'_, AppState>, id: String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn interrupted_upload_remains_visible_and_old_session_cannot_send() {
+        let mut session = super::Session::default();
+        let old = session.interrupt.clone();
+        session.begin_auto_upload(&old).unwrap();
+        assert!(session.uploading);
+        session.disconnect_clipboard();
+        session.disconnect_clipboard();
+        assert!(session.automatic.error.is_some());
+        assert!(session.begin_auto_upload(&old).is_err());
+        assert!(!session.uploading);
+    }
+
     #[test]
     fn only_known_controls_are_dispatched() {
         for action in ["play_pause", "previous", "next", "volume_up", "volume_down", "mute"] {

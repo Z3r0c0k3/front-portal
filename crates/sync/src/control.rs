@@ -190,16 +190,19 @@ impl ControlClient {
         struct Started { id: String }
         #[derive(Deserialize)]
         struct Progress { offset: usize }
-        let Started { id } = self.post("/clip/begin", json!({"kind": kind, "files": entries})).await?;
+        // Only /commit publishes an item. Before that, the same device can
+        // safely restart /begin even if a response was lost after a write.
+        let Started { id } = self.post("/clip/begin", json!({"kind": kind, "files": entries}))
+            .await.map_err(before_commit)?;
         let mut offset = 0;
         for file in files {
             for chunk in file.bytes.chunks(CHUNK) {
                 let result: Progress = self.post("/clip/put", json!({
                     "id": id, "offset": offset, "data": STANDARD.encode(chunk),
-                })).await?;
+                })).await.map_err(before_commit)?;
                 offset += chunk.len();
                 if result.offset != offset {
-                    return Err(SyncError::InvalidResponse);
+                    return Err(SyncError::UploadIncomplete);
                 }
             }
         }
@@ -238,6 +241,13 @@ impl ControlClient {
     }
 }
 
+fn before_commit(error: SyncError) -> SyncError {
+    match error {
+        SyncError::Network(_) | SyncError::InvalidResponse | SyncError::Expired => SyncError::UploadIncomplete,
+        other => other,
+    }
+}
+
 fn poll_body(platform: &str, name: &str, media_enabled: bool, display: Option<DisplayStatus>, ack: Option<&CommandAck>) -> Value {
     let mut body = json!({"platform": platform, "name": name, "media_enabled": media_enabled});
     if let Some(status) = display.filter(|_| platform == "macos") {
@@ -266,6 +276,15 @@ fn split_files(entries: &[FileInfo], mut data: Vec<u8>) -> Vec<ClipFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_unfinished_uploads_can_retry_without_risking_a_duplicate() {
+        assert!(matches!(before_commit(SyncError::InvalidResponse), SyncError::UploadIncomplete));
+        assert!(matches!(before_commit(SyncError::Expired), SyncError::UploadIncomplete));
+        assert!(matches!(before_commit(SyncError::UploadBusy), SyncError::UploadBusy));
+        assert!(matches!(before_commit(SyncError::Unpaired), SyncError::Unpaired));
+        assert!(matches!(before_commit(SyncError::InvalidClip), SyncError::InvalidClip));
+    }
+
     #[test]
     fn display_poll_preserves_ack_and_omits_local_details() {
         let display = DisplayStatus { enabled: true, main: MainDisplay::Right, builtin: true, right: true };

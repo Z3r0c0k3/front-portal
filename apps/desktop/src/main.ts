@@ -9,7 +9,8 @@ type Status = { connected: boolean; pending: number; address: string };
 type Clip = { id: string; kind: 'text' | 'image' | 'files'; sender: string; count: number; size: number; expires_at: number };
 type Portal = {
   online: boolean; name: string; platform: string; media_enabled: boolean;
-  clipboard_sync: boolean; clipboard_message: string | null; clipboard_error: string | null;
+  clipboard_sync: boolean; clipboard_uploading: boolean;
+  clipboard_message: string | null; clipboard_error: string | null;
   clip: Clip | null; error: string | null; media_error: string | null;
   display: MacDisplay | null;
 };
@@ -113,14 +114,19 @@ function renderStatus() {
   if (!working) input('media').checked = !!portal?.media_enabled;
 
   const automatic = !!portal?.clipboard_sync;
-  const problem = automatic && online ? portal?.clipboard_error : null;
+  const uploading = automatic && online && !!portal?.clipboard_uploading;
+  const problem = automatic && online && !uploading ? portal?.clipboard_error : null;
   const toggle = input('clip-sync');
   toggle.disabled = working || !portal || (!paired && !automatic);
   if (!working) toggle.checked = automatic;
   message('clip-mode', !portal ? '확인 중' : !paired ? '페어링 필요' : !automatic ? '수동 전송'
-    : !online ? '연결 대기 중' : problem ? '확인 필요' : '양방향 동기화 중');
+    : !online ? '연결 대기 중' : uploading ? '전송 중' : problem ? '확인 필요' : '양방향 동기화 중');
   el('clip-mode').classList.toggle('online', automatic && online && !problem);
-  message('clip-auto-status', problem || (automatic && online ? portal?.clipboard_message ?? '' : ''), !!problem);
+  const clipStatus = !online ? '' : !automatic
+    ? '자동 동기화가 꺼져 있어요. 이미 복사한 파일은 ‘내 클립보드 보내기’를 누르세요.'
+    : uploading ? '프론트2로 보내고 있어요. 완료되면 아래 공유 항목에 표시돼요.'
+    : problem || portal?.clipboard_message || '연결을 준비하고 있어요. 잠시 후 복사해 주세요.';
+  message('clip-auto-status', clipStatus, !!problem);
   el('clip-background').hidden = !automatic;
   const tray = portal?.platform === 'macos' ? '메뉴 막대' : '트레이';
   message('clip-background', `창을 닫아도 ${tray}에서 동기화해요. 재시작 후에도 사용하려면 연결 설정에서 ‘로그인 시 실행’을 켜세요.`);
@@ -135,9 +141,9 @@ function renderStatus() {
     message('clip-title', online ? '공유된 항목이 없어요' : '연결을 기다리고 있어요');
     message('clip-info', 'Mac과 Windows 사이에서 공유하세요.');
   }
-  button('send').disabled = working || !online;
-  button('receive').disabled = working || !online || !clip;
-  button('clear').disabled = working || !online;
+  button('send').disabled = working || !online || uploading;
+  button('receive').disabled = working || !online || uploading || !clip;
+  button('clear').disabled = working || !online || uploading;
   button('clear').hidden = !clip;
 }
 
@@ -229,7 +235,7 @@ el('pair-form').onsubmit = async event => {
     });
     input('code').value = '';
     input('fingerprint').value = '';
-    message('pair-result', '이 컴퓨터를 프론트2에 연결했어요.');
+    message('pair-result', '프론트2에 연결했어요. 파일을 자동으로 보내려면 인프라 제어 → 공유 클립보드에서 자동 동기화를 켜세요.');
     message('display-result');
     message('clip-sync-result');
     message('clip-result');

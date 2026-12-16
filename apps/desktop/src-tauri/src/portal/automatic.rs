@@ -3,7 +3,11 @@
 use super::{
     AppState, ClipInfo, ClipboardItem, ControlClient, Notify, SyncError, platform, spawn_blocking,
 };
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[cfg(test)]
 mod tests;
@@ -16,8 +20,20 @@ pub(super) struct Mirror {
     // uploads separately from the most recent remote ID.
     own: VecDeque<String>,
     retry: Option<(u64, Option<String>, u8)>,
+    busy: Option<BusyUpload>,
     pub(super) message: Option<String>,
     pub(super) error: Option<String>,
+}
+
+// The hub releases incomplete transfers after 90 seconds of inactivity.
+// Poll only the native revision between retries, never cache clipboard bytes.
+#[derive(Clone)]
+struct BusyUpload {
+    revision: u64,
+    remote: Option<String>,
+    next: Instant,
+    deadline: Instant,
+    delay: Duration,
 }
 
 pub(super) struct Endpoint<'a> {
@@ -27,6 +43,9 @@ pub(super) struct Endpoint<'a> {
 }
 
 pub(super) trait ClipboardIo {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
     async fn revision(&self) -> Result<u64, String>;
     async fn read(&self, revision: u64) -> Result<Option<ClipboardItem>, String>;
     async fn send(&self, item: ClipboardItem) -> Result<String, SyncError>;
@@ -53,6 +72,11 @@ impl ClipboardIo for Endpoint<'_> {
     }
 
     async fn send(&self, item: ClipboardItem) -> Result<String, SyncError> {
+        self.state
+            .portal
+            .lock()
+            .map_err(|_| SyncError::InvalidResponse)?
+            .begin_auto_upload(self.interrupt)?;
         tokio::select! {
             biased;
             _ = self.interrupt.notified() => Err(SyncError::Expired),
@@ -96,6 +120,7 @@ impl Mirror {
         self.message = Some(message.into());
         self.error = None;
         self.retry = None;
+        self.busy = None;
     }
 
     pub(super) fn sent(&mut self, revision: Option<u64>, previous: Option<String>, id: String) {
@@ -121,10 +146,26 @@ impl Mirror {
             self.local = Some(revision);
             self.seen = remote;
             self.retry = None;
+            self.busy = None;
         } else {
             self.retry = Some((revision, remote, attempts));
         }
         self.error = Some(error);
+    }
+
+    fn defer_upload(&mut self, revision: u64, remote: Option<String>, now: Instant) {
+        let busy = self.busy.get_or_insert_with(|| BusyUpload {
+            revision,
+            remote,
+            next: now,
+            deadline: now + Duration::from_secs(105),
+            delay: Duration::from_secs(2),
+        });
+        busy.next = now + busy.delay;
+        busy.delay = (busy.delay * 2).min(Duration::from_secs(16));
+        self.retry = None;
+        self.error = None;
+        self.message = Some("다른 PC가 보내고 있어요. 잠시 후 자동으로 다시 시도할게요.".into());
     }
 
     pub(super) async fn step(&mut self, io: &impl ClipboardIo, clip: Option<&ClipInfo>) {
@@ -138,11 +179,38 @@ impl Mirror {
         let remote = clip.map(|c| c.id.clone());
         let Some(previous) = self.local else {
             // Initial connection and reconnection are baselines, never transfers.
-            self.mark(Some(revision), remote, "새로 복사하는 항목부터 공유해요.");
+            // Keep a lost commit warning visible until a new copy or manual action.
+            self.local = Some(revision);
+            self.seen = remote;
+            self.message = Some("새로 복사하는 항목부터 공유해요.".into());
             return;
         };
 
-        if previous != revision {
+        if self.busy.as_ref().is_some_and(|b| b.revision != revision) {
+            self.busy = None;
+        }
+        let queued_remote = self.busy.as_ref().map(|b| &b.remote).or_else(|| {
+            self.retry.as_ref().filter(|(v, _, _)| *v == revision).map(|(_, id, _)| id)
+        });
+        let superseded = previous != revision
+            && queued_remote.is_some_and(|id| id != &remote)
+            && clip.is_some_and(|c| !self.own.contains(&c.id));
+        if superseded {
+            // A more recent offer supersedes a queued upload, including an
+            // incomplete first attempt. Never re-send the old local copy.
+            self.mark(Some(revision), None, "더 최근에 공유된 항목을 가져올게요.");
+        } else if let Some(busy) = &self.busy {
+            let now = io.now();
+            if now >= busy.deadline {
+                self.mark(Some(revision), remote, "자동 전송을 중단했어요.");
+                self.error = Some("다른 PC의 전송이 길어지고 있어요. 다시 복사해 주세요.".into());
+                return;
+            } else if now < busy.next {
+                return;
+            }
+        }
+
+        if previous != revision && !superseded {
             // A local change wins over a simultaneous remote offer. Protected,
             // unsupported or superseded snapshots also consume the old offer.
             let item = match io.read(revision).await {
@@ -159,10 +227,11 @@ impl Mirror {
             };
             match io.send(item).await {
                 Ok(id) => self.sent(Some(revision), remote, id),
-                Err(SyncError::Network(_) | SyncError::InvalidResponse) => {
+                Err(SyncError::UploadBusy) => self.defer_upload(revision, remote, io.now()),
+                Err(SyncError::Network(_) | SyncError::InvalidResponse | SyncError::Expired) => {
                     // The hub may have committed even if the response was lost.
                     // Do not replay the same copy or fetch our own uncertain commit.
-                    self.local = None;
+                    self.mark(None, remote, "자동 전송을 중단했어요.");
                     self.error = Some("전송 결과를 확인하지 못했어요. 다시 복사해 주세요.".into());
                 }
                 Err(e) => self.failed(revision, remote, super::user_error(e)),

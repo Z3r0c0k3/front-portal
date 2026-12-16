@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "front-console-desktop"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "ed25519-dalek",
  "front-console-core",
@@ -1361,6 +1361,7 @@ dependencies = [
  "image",
  "objc2",
  "objc2-app-kit",
+ "objc2-foundation",
  "tempfile",
 ]
 
