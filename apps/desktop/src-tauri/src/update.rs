@@ -210,6 +210,7 @@ pub(super) async fn install_update(
 ) -> Result<(), String> {
     let pending = updater.begin()?;
     let approved = pending.as_ref().filter(|o| o.build == build).ok_or(CHANGED)?;
+    let widget_gate = state.widget_editor.begin_install()?;
     let github = Github::load()?;
     let fresh = find_release(&github).await?;
     if fresh != *approved { return Err(CHANGED.into()); }
@@ -229,7 +230,9 @@ pub(super) async fn install_update(
         installer::install(&app, &path)?;
         let _ = stage.keep();
         Ok::<_, String>(())
-    }).await.map_err(|_| STORAGE)?
+    }).await.map_err(|_| STORAGE)??;
+    widget_gate.finish();
+    Ok(())
 }
 
 // Keep the running installer alive. Only remove an exact known file from a prior

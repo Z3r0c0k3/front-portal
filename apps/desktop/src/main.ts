@@ -1,10 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { enable, disable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { renderLayout, type MacDisplay } from './display';
 import { setupUpdates } from './updates';
 import './style.css';
 
-type Note = { id: string; body: string; pinned: boolean; checklist: boolean; conflict_of: string | null };
+import { windowReady, type Note } from './notes';
 type Status = { connected: boolean; pending: number; address: string };
 type Clip = { id: string; kind: 'text' | 'image' | 'files'; sender: string; count: number; size: number; expires_at: number };
 type Portal = {
@@ -27,6 +28,7 @@ let syncing = false;
 let working = false;
 let lastSync = '';
 let latestRequest = 0;
+let notesRequest = 0;
 
 function message(id: string, text = '', error = false) {
   const target = el(id);
@@ -164,18 +166,20 @@ async function refreshPortal(resetName = false) {
 }
 
 async function refreshNotes() {
+  const request = ++notesRequest;
   const [notes, current] = await Promise.all([invoke<Note[]>('list_notes'), invoke<Status>('status')]);
+  if (request !== notesRequest) return;
   status = current;
   renderNotes(notes);
   renderStatus();
 }
 
-async function sync() {
+async function sync(periodic = false) {
   if (syncing || working || !status.connected || editor.open || el<HTMLDialogElement>('update-progress').open) return;
   syncing = true;
   renderStatus();
   try {
-    await invoke('sync_now');
+    if (!await invoke<boolean>('sync_now', { periodic })) return;
     lastSync = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
     message('note-error');
     await refreshNotes();
@@ -185,6 +189,7 @@ async function sync() {
 
 function openEditor(note: Note | null) {
   selected = note;
+  button('save-copy').hidden = true;
   message('editor-title', note ? '메모 편집' : '새 메모');
   message('edit-error');
   body.value = note?.body ?? '';
@@ -195,20 +200,33 @@ function openEditor(note: Note | null) {
   body.focus();
 }
 
-async function finishEdit(remove: boolean) {
+async function finishEdit(remove: boolean, copy = false) {
   if (button('save').disabled) return;
-  button('save').disabled = button('delete').disabled = true;
+  body.readOnly = input('pinned').disabled = input('checklist').disabled = button('cancel').disabled = true;
+  button('save').disabled = button('delete').disabled = button('save-copy').disabled = true;
   try {
-    if (remove && selected) await invoke('delete_note', { id: selected.id });
+    if (remove && selected) await invoke('delete_note', { id: selected.id, expectedChange: selected.change_id });
     else await invoke('save_note', {
-      id: selected?.id ?? null, body: body.value, pinned: input('pinned').checked, checklist: input('checklist').checked,
+      id: copy ? null : selected?.id ?? null, expectedChange: copy ? null : selected?.change_id ?? null,
+      body: body.value, pinned: input('pinned').checked, checklist: input('checklist').checked,
     });
     editor.close();
     await refreshNotes();
     void sync();
-  } catch (error) { message(editor.open ? 'edit-error' : 'note-error', String(error), true); }
-  finally { button('save').disabled = button('delete').disabled = false; }
+  } catch (error) {
+    button('save-copy').hidden = !selected;
+    message(editor.open ? 'edit-error' : 'note-error', String(error), true);
+  } finally {
+    body.readOnly = input('pinned').disabled = input('checklist').disabled = button('cancel').disabled = false;
+    button('save').disabled = button('delete').disabled = button('save-copy').disabled = false;
+  }
 }
+editor.oncancel = event => { if (button('save').disabled) event.preventDefault(); };
+button('save-copy').onclick = () => void finishEdit(false, true);
+button('show-widget').onclick = async () => {
+  try { await invoke('show_widget'); }
+  catch (error) { message('note-error', String(error), true); }
+};
 button('new').onclick = () => openEditor(null);
 button('cancel').onclick = () => editor.close();
 button('delete').onclick = () => void finishEdit(true);
@@ -310,17 +328,33 @@ button('clear').onclick = () => void action('clip-result', async () => {
 });
 
 async function start() {
+  await listen<boolean>('widget-available', ({ payload }) => {
+    button('show-widget').disabled = !payload;
+    el('startup-warning').hidden = payload;
+  });
+  await listen('open-notes', () => showTab('notes'));
+  await listen('widget-restore-failed', () => {
+    message('note-error', '메모 위젯을 복원하지 못했어요. 위젯 열기를 다시 눌러 주세요.', true);
+  });
+  await listen('widget-show-failed', () => {
+    showTab('notes');
+    message('note-error', '작성 중인 위젯 메모가 있어 종료를 멈췄어요. 위젯 열기를 다시 눌러 저장하거나 취소해 주세요.', true);
+  });
+  await listen('notes-changed', () => void refreshNotes().catch(e => message('note-error', String(e), true)));
   setupUpdates(() => !working && !syncing && !editor.open && !button('save').disabled);
   try { input('autostart').checked = await isEnabled(); } catch { input('autostart').checked = false; }
   try { await Promise.all([refreshNotes(), refreshPortal()]); }
   catch (error) { message('note-error', String(error), true); }
   input('address').value = status.address;
   void sync();
-  setInterval(() => void sync(), 30_000);
+  setInterval(() => void sync(true), 30_000);
   setInterval(() => {
     const localDisplay = !el('infra').hidden && (!portal || portal.platform === 'macos');
     if (!document.hidden && (status.connected || localDisplay)) void refreshPortal();
   }, 1500);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshPortal(); });
 }
-void start();
+void start().then(() => windowReady(), error => {
+  message('note-error', String(error), true);
+  windowReady(false);
+});
