@@ -3,6 +3,7 @@ package dev.frontconsole.launcher
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -156,6 +157,7 @@ private fun DoorWatchDetails(watch: DoorWatch) {
         })
         StatusLine("방문 카메라", state?.cameraLabel ?: "확인 대기")
         StatusLine("얼굴 등록", if (watch.registered) "완료" else "미등록")
+        if (watch.profileLabel.isNotEmpty()) StatusLine("얼굴 대조", watch.profileLabel)
         StatusLine("본인 확인", when {
             watch.enrolling -> "등록 중"
             !watch.registered -> "얼굴 등록 필요"
@@ -198,6 +200,17 @@ private fun DoorWatchModes(watch: DoorWatch, busy: Boolean, select: (String) -> 
 internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val trial by watch.metrics.trial.collectAsState()
+    val measuring = trial?.running == true
+    // The measurement card may scroll out of the lazy list while the dialog stays open.
+    LaunchedEffect(watch.monitoring, measuring, trial?.startedAt) {
+        if (!watch.monitoring) watch.metrics.stop()
+        else if (measuring) {
+            val started = trial?.startedAt ?: return@LaunchedEffect
+            delay((started + DoorWatchMetrics.DURATION_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            if (watch.metrics.trial.value?.startedAt == started) watch.metrics.finish()
+        }
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var input by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
@@ -213,7 +226,7 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
     var lockGeneration by remember { mutableIntStateOf(0) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         watch.permitted = allowed
-        watch.enrolling = allowed && requestEnrollment && unlocked
+        if (allowed && requestEnrollment && unlocked) watch.beginEnrollment()
         requestEnrollment = false
         error = if (allowed) null else "얼굴 인식을 사용하려면 카메라 권한을 허용해 주세요."
     }
@@ -222,16 +235,14 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
         requestVerification = false
     }
     fun lockManagement() {
+        watch.metrics.stop()
         lockGeneration++
         input = ""
         unlocked = false
         confirmDelete = false
         requestEnrollment = false
         stopVerification()
-        if (watch.enrolling) {
-            watch.enrolling = false
-            watch.resetSample()
-        }
+        if (watch.enrolling) watch.cancelEnrollment()
     }
     DisposableEffect(watch, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -286,7 +297,7 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
     ConsoleDialog("DoorWatch", onDismiss = { if (!busy) dismiss() }, enabled = !busy, secure = true) {
         item { DoorWatchDetails(watch) }
         if (paired) item {
-            DoorWatchModes(watch, busy) { mode -> perform { watch.setMode(mode) } }
+            DoorWatchModes(watch, busy || measuring) { mode -> perform { watch.setMode(mode) } }
         }
         item {
             Text("얼굴 인식", Modifier.padding(top = 14.dp, bottom = 4.dp),
@@ -401,12 +412,20 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
             Text("관리 잠금이 풀렸어요. 2분이 지나거나 창을 닫으면 다시 잠겨요.",
                 Modifier.padding(top = 12.dp), color = Tokens.subdued, fontSize = 14.sp, lineHeight = 21.sp)
             when {
-                watch.enrolling -> OutlinedButton({
-                    watch.enrolling = false
-                    watch.resetSample()
-                }) { Text("등록 취소") }
+                watch.enrolling -> {
+                    val name = when (watch.targetLight) {
+                        FaceLighting.DAY -> "주간"
+                        FaceLighting.NIGHT -> "야간"
+                        null -> "기본"
+                    }
+                    Text("$name 얼굴 등록 중", fontWeight = FontWeight.Bold)
+                    Text(watch.feedback, color = Tokens.accent)
+                    OutlinedButton(watch::cancelEnrollment) { Text("등록 취소") }
+                }
                 watch.registered -> {
-                    if (confirmDelete) Text("이 기기에 저장한 얼굴 정보를 삭제할까요?",
+                    LightingOptions(watch, !busy && !measuring && !confirmDelete)
+                    if (!confirmDelete) DoorWatchMetricsPanel(watch.metrics, watch.monitoring && !busy)
+                    if (confirmDelete) Text("이 기기의 기본·주간·야간 얼굴 정보를 모두 삭제할까요?",
                         Modifier.padding(top = 12.dp), color = Tokens.danger)
                     TextButton({
                         if (!confirmDelete) confirmDelete = true
@@ -414,8 +433,8 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
                             watch.deleteFace()
                             confirmDelete = false
                         }
-                    }, enabled = !busy) {
-                        Text(if (confirmDelete) "삭제 확인" else "얼굴 정보 삭제", color = Tokens.danger)
+                    }, enabled = !busy && !measuring) {
+                        Text(if (confirmDelete) "삭제 확인" else "얼굴 정보 전체 삭제", color = Tokens.danger)
                     }
                     if (confirmDelete) TextButton({ confirmDelete = false }) { Text("취소") }
                 }
@@ -424,7 +443,7 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
                         error = null
                         if (context.hasDoorWatchCamera()) {
                             watch.permitted = true
-                            watch.enrolling = true
+                            watch.beginEnrollment()
                         } else {
                             requestEnrollment = true
                             permission.launch(Manifest.permission.CAMERA)
@@ -441,4 +460,28 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
         }
         error?.let { message -> item { Text(message, color = Tokens.danger) } }
     }
+}
+
+@Composable
+private fun LightingOptions(watch: DoorWatch, enabled: Boolean) {
+    Text("주간·야간 프로필", Modifier.padding(top = 14.dp), fontSize = 17.sp, fontWeight = FontWeight.Bold)
+    Text("평소 조명에서 정면과 양쪽 얼굴을 등록하세요. 기본 얼굴은 그대로 두고, 다시 등록한 조명만 교체해요.",
+        color = Tokens.subdued, fontSize = 14.sp, lineHeight = 21.sp)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (light in FaceLighting.entries) {
+            val name = if (light == FaceLighting.DAY) "주간" else "야간"
+            val action = if (light in watch.additions) "다시 등록" else "추가"
+            OutlinedButton({ watch.beginEnrollment(light) }, Modifier.weight(1f),
+                enabled = enabled && watch.permitted, contentPadding = PaddingValues(6.dp)) {
+                Text("$name $action")
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("기본 등록만 사용", Modifier.weight(1f))
+        Switch(checked = watch.originalOnly, onCheckedChange = watch::useOriginal, enabled = enabled)
+    }
+    Text(if (watch.originalOnly) "추가 프로필을 보관하고 기존 단일 프레임 방식으로 확인해요."
+        else "얼굴 밝기와 방향에 맞는 프로필 하나를 골라 최근 3장 중 현재를 포함한 2장 이상에서 확인해요.",
+        color = Tokens.subdued, fontSize = 14.sp, lineHeight = 21.sp)
 }

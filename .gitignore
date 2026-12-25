@@ -43,6 +43,7 @@ connection.json
 /tools/*
 !/tools/figures/
 !/tools/release/
+!/tools/doorwatch-eval/
 /ellenjoe-voice/
 /*.glb
 /*.apk

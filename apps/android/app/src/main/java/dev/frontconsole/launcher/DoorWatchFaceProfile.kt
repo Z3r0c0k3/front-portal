@@ -39,6 +39,16 @@ internal class DoorWatchFaceProfile private constructor(private val views: List<
     fun matches(face: DoorWatchFaceTemplate, turn: Double): Boolean =
         views.minBy { abs(it.turn - turn) }.face.matches(face)
 
+    // Both enrollment and decoding store the front first, then the two sides
+    // in turn order. A v1 profile only has the frontal identity anchor.
+    fun acceptsViews(candidate: DoorWatchFaceProfile): Boolean {
+        val front = views.first().face
+        return candidate.views.withIndex().all { (index, view) ->
+            front.matches(view.face) &&
+                (index == 0 || views.size == 1 || views[index].face.matches(view.face))
+        }
+    }
+
     fun encode(): String = if (views.size == 1) views.first().face.encode() else
         PREFIX + views.joinToString("|") { "${it.turn},${it.face.encode()}" }
 

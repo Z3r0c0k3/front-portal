@@ -37,6 +37,17 @@ internal class DoorWatch(private val context: Context) {
     var registered by mutableStateOf(false)
         private set
     var enrolling by mutableStateOf(false)
+        private set
+    var targetLight by mutableStateOf<FaceLighting?>(null)
+        private set
+    var additions by mutableStateOf(emptySet<FaceLighting>())
+        private set
+    private val preferences = context.getSharedPreferences("doorwatch-settings", Context.MODE_PRIVATE)
+    var originalOnly by mutableStateOf(preferences.getBoolean("originalOnly", false))
+        private set
+    private val consensus = DoorWatchConsensus()
+    var profileLabel by mutableStateOf("")
+        private set
     var permitted by mutableStateOf(false)
     var feedback by mutableStateOf("")
         private set
@@ -49,6 +60,13 @@ internal class DoorWatch(private val context: Context) {
         private set
     private val observations = DoorWatchPresence()
     private val changed = Channel<Unit>(Channel.CONFLATED)
+    private var acceptFramesFrom = 0L
+    val metrics = DoorWatchMetrics {
+        // A frame already being analyzed belongs to the previous session.
+        acceptFramesFrom = SystemClock.elapsedRealtime()
+        resetSample()
+        changed.trySend(Unit)
+    }
     var remainingSeconds by mutableStateOf<Int?>(null)
         private set
     // A poll started before the user taps a mode must not overwrite its response.
@@ -63,8 +81,31 @@ internal class DoorWatch(private val context: Context) {
     }
     val monitoring get() = registered && permitted && status?.mode == "auto" && !enrolling
 
+    fun useOriginal(value: Boolean) {
+        if (verifying || enrolling || metrics.running) return
+        originalOnly = value
+        preferences.edit().putBoolean("originalOnly", value).apply()
+        resetSample()
+        changed.trySend(Unit)
+    }
+
+    fun beginEnrollment(light: FaceLighting? = null) {
+        if (!permitted || verifying || metrics.running || enrolling || registered != (light != null)) return
+        metrics.stop()
+        resetSample()
+        targetLight = light
+        enrolling = true
+        changed.trySend(Unit)
+    }
+
+    fun cancelEnrollment() {
+        enrolling = false
+        targetLight = null
+        resetSample()
+    }
+
     fun startVerification() {
-        if (!registered || !permitted || enrolling || client == null || verifying) return
+        if (!registered || !permitted || enrolling || client == null || verifying || metrics.running) return
         val check = DoorWatchVerification(SystemClock.elapsedRealtime())
         verificationPassed = false
         verificationPrompt = check.prompt
@@ -87,6 +128,7 @@ internal class DoorWatch(private val context: Context) {
     suspend fun load() {
         try {
             registered = withContext(Dispatchers.IO) { DoorWatchFaceStore.registered(context) }
+            if (registered) additions = withContext(Dispatchers.IO) { DoorWatchFaceStore.additions(context) }
             client = withContext(Dispatchers.IO) { secret.read()?.let(DoorWatchClient::parse) }
         } catch (e: CancellationException) {
             throw e
@@ -119,33 +161,61 @@ internal class DoorWatch(private val context: Context) {
 
     suspend fun deleteFace() {
         check(!enrolling)
+        metrics.stop()
         cancelVerification()
         check(withContext(Dispatchers.IO) { DoorWatchFaceStore.delete(context) })
         registered = false
-        resetSample()
+        additions = emptySet()
+        useOriginal(false)
     }
 
     fun enrolled() {
-        enrolling = false
+        targetLight?.let { additions = additions + it }
         registered = true
-        resetSample()
+        cancelEnrollment()
     }
 
-    fun sample(present: Boolean?, message: String, turn: Double, capturedAt: Long) {
+    fun sample(frame: FaceObservation) {
+        if (frame.capturedAt < acceptFramesFrom) return
         val now = SystemClock.elapsedRealtime()
-        val updated = observations.sample(present, capturedAt, now)
+        val elapsed = now - frame.capturedAt
+        val fresh = elapsed in 0L..DoorWatchPresence.EXPIRES_MS
+        val selected = frame.selected.takeIf { fresh }
+        val original = frame.baseline.takeIf { fresh }
+        val enhanced = consensus.observe(selected, frame.capturedAt, frame.light)
+        val inTrial = metrics.running
+        if (inTrial) metrics.record(original, enhanced, elapsed, now, frame.luma.isFinite())
+        // A first positive still needs confirmation. It is not an absence.
+        val present = if (originalOnly) original else enhanced.takeUnless { selected == true && it != true }
+        val updated = observations.sample(present.takeUnless { inTrial }, frame.capturedAt, now)
         verification?.let { check ->
-            check.sample(observations.current(now), turn, capturedAt)
+            // The gesture requires six new owner matches. Never use historic votes.
+            check.sample(if (originalOnly) original else selected, frame.turn, frame.capturedAt)
             verificationPassed = check.passed
             verificationPrompt = check.prompt
         }
         if (updated && monitoring) changed.trySend(Unit)
-        feedback = if (present != null && observations.current(now) == null)
-            "카메라 응답 지연 · 경계 상태 유지 중" else message
+        profileLabel = when {
+            !fresh || !frame.luma.isFinite() -> ""
+            enrolling -> "얼굴 밝기 ${frame.luma.toInt()}"
+            originalOnly && !inTrial -> "기본 등록만 사용"
+            frame.light == FaceLighting.DAY -> "주간 프로필"
+            frame.light == FaceLighting.NIGHT -> "야간 프로필"
+            else -> "기본 프로필"
+        }
+        feedback = when {
+            !fresh -> "카메라 응답 지연 · 경계 상태 유지 중"
+            originalOnly && original == true -> "등록된 얼굴 확인"
+            originalOnly && original == false && frame.luma.isFinite() -> "본인 확인 중"
+            !verifying && selected == true && !originalOnly && enhanced == false -> "얼굴 재확인 중"
+            else -> frame.message
+        }
     }
 
     fun resetSample() {
         observations.reset()
+        consensus.reset()
+        profileLabel = ""
         remainingSeconds = null
         feedback = ""
     }
@@ -161,13 +231,13 @@ internal class DoorWatch(private val context: Context) {
     suspend fun report(active: DoorWatchClient) = requests.withLock {
         if (active !== client) return@withLock
         val now = SystemClock.elapsedRealtime()
-        val present = observations.current(now).takeIf { monitoring }
+        val present = observations.current(now).takeIf { monitoring && !metrics.running }
         val enrolled = registered
         val next = withContext(Dispatchers.IO) { active.poll(present, enrolled) }
         if (active === client) {
             accept(next)
             remainingSeconds = observations.acknowledge(
-                monitoring && next.armed && next.presence == false, SystemClock.elapsedRealtime()
+                monitoring && !metrics.running && next.armed && next.presence == false, SystemClock.elapsedRealtime()
             )
         }
     }
@@ -204,6 +274,7 @@ internal fun rememberDoorWatch(): DoorWatch {
     LaunchedEffect(foreground) {
         watch.permitted = foreground && context.hasDoorWatchCamera()
         if (!foreground) {
+            watch.metrics.stop()
             watch.cancelVerification()
             watch.resetSample()
         }
@@ -233,6 +304,7 @@ internal fun rememberDoorWatch(): DoorWatch {
     DoorWatchFaceCapture(
         enabled = foreground && watch.permitted && (watch.enrolling || watch.monitoring || watch.verifying),
         enrolling = watch.enrolling,
+        addition = watch.targetLight,
         onSample = watch::sample,
         onEnrolled = watch::enrolled
     )

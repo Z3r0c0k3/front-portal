@@ -67,8 +67,8 @@ android {
         applicationId = "dev.frontconsole.launcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.10.1"
+        versionCode = 18
+        versionName = "0.11.0"
         val releaseBuild = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull() ?: 0
         buildConfigField("int", "RELEASE_BUILD", releaseBuild.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
