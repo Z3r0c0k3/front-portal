@@ -35,6 +35,7 @@ internal fun WidgetBody(kind: String, notes: List<NoteEntity>, pc: PcState, edit
         "month" -> Month(now, edit, actions)
         "agenda", "calendar_status", "next", "checklist" -> ScheduleCard(kind, now, edit)
         "sync", "pc_controls", "clipboard", "homelab" -> InfrastructureCard(kind, pc, edit, actions)
+        "doorwatch" -> DoorWatchCard()
         "nethunter", "nethunter_terminal" -> ToolShortcutCard(kind)
         else -> InfoCard(kind, pc, now.dayOfMonth, notes, edit, actions)
     }

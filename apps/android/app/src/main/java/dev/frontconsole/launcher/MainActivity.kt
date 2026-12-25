@@ -90,6 +90,8 @@ private fun Launcher(model: ConsoleViewModel, activity: ComponentActivity, mode:
     LaunchedEffect(figure.kind) { if (!figure.kind.interactive) showStudio = false }
     var showHub by remember { mutableStateOf(false) }
     var showLab by rememberSaveable(homeRequest) { mutableStateOf(false) }
+    val doorWatch = rememberDoorWatch()
+    var showDoorWatch by rememberSaveable(homeRequest) { mutableStateOf(false) }
     var panel by rememberSaveable(homeRequest) { mutableStateOf("") }
     var noteDraft by remember { mutableStateOf<NoteEntity?>(null) }
     var newNoteKind by remember { mutableStateOf("") }
@@ -132,6 +134,7 @@ private fun Launcher(model: ConsoleViewModel, activity: ComponentActivity, mode:
                 when (kind) {
                     "sync" -> showHub = true
                     "homelab" -> showLab = true
+                    "doorwatch" -> showDoorWatch = true
                     "nethunter", "nethunter_terminal" -> launchNetHunter(activity, kind == "nethunter_terminal")
                     "pc_controls", "clipboard" -> panel = kind
                 }
@@ -155,7 +158,7 @@ private fun Launcher(model: ConsoleViewModel, activity: ComponentActivity, mode:
                 modifier = Modifier.weight(1f)) { index ->
                 val page = pages[index]
                 CompositionLocalProvider(LocalFigure provides figure, LocalSchedule provides schedule,
-                    LocalPortal provides hub.portal) {
+                    LocalPortal provides hub.portal, LocalDoorWatch provides doorWatch) {
                     ConsolePage(widgets.filter { it.pageId == page.id }, notes, pc, edit, actions)
                 }
             }
@@ -163,6 +166,8 @@ private fun Launcher(model: ConsoleViewModel, activity: ComponentActivity, mode:
                 onPage = { scope.launch { pager.animateScrollToPage(it) } }, onAdd = { showAdd = true })
         }
     }
+    if (showDoorWatch) DoorWatchDialog(doorWatch) { showDoorWatch = false }
+    DoorWatchAlerts(doorWatch)
     if (showTheme) ThemeDialog(mode, model::setAppearance, keepScreenOn, model::setKeepScreenOn) { showTheme = false }
     if (showFigure) FigureDialog(figure, model.repo) { showFigure = false }
     if (composingNote) NoteDialog(noteDraft, newNoteKind, onDismiss = { composingNote = false },

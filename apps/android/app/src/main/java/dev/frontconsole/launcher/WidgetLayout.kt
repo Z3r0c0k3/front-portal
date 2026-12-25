@@ -109,6 +109,15 @@ internal fun defaultInfrastructure() = listOf(
     WidgetEntity(pageId = "pc", kind = "homelab", col = 2, row = 2, width = 2, height = 2)
 )
 
+// First install and upgrade share the same placement rule. Do not reflow a
+// customized page, replace an existing card, or recreate a removed widget.
+internal fun doorWatchSlot(infrastructure: List<WidgetEntity>): WidgetEntity? {
+    if (infrastructure.any { it.kind == "doorwatch" }) return null
+    val card = WidgetEntity(pageId = "pc", kind = "doorwatch", col = 0, row = 0, width = 2, height = 1)
+    return (card.positions() + card.copy(width = 1).positions())
+        .firstOrNull { fits(it, infrastructure, GRID_COLS, GRID_ROWS) }
+}
+
 internal fun portalWidgets(
     widgets: List<WidgetEntity>, hasPc: Boolean, hasTools: Boolean
 ): List<WidgetEntity> {

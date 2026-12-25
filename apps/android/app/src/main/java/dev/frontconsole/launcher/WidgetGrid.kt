@@ -200,7 +200,7 @@ private fun WidgetCard(widget: WidgetEntity, visual: WidgetEntity, drag: WidgetD
         widget.kind == "quick" -> ({ actions.addNote("quick") })
         widget.kind == "apps" -> actions.apps
         widget.kind == "pc_status" -> actions.hub
-        widget.kind in listOf("sync", "pc_controls", "clipboard", "homelab", "nethunter", "nethunter_terminal") ->
+        widget.kind in listOf("sync", "pc_controls", "clipboard", "homelab", "doorwatch", "nethunter", "nethunter_terminal") ->
             ({ actions.infrastructure(widget.kind) })
         else -> null
     }
