@@ -177,7 +177,7 @@ private fun X509Certificate.matchesPin(pin: String): Boolean {
 
 // An explicit leaf fingerprint is an alternate trust anchor for private lab
 // certificates. It is scoped to this exact origin, not a global TLS override.
-private class LabTrust(private val pin: String) : X509TrustManager {
+internal class LabTrust(private val pin: String) : X509TrustManager {
     override fun getAcceptedIssuers() = emptyArray<X509Certificate>()
     override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
         throw CertificateException()

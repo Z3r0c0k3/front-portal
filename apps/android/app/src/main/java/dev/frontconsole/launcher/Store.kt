@@ -96,6 +96,7 @@ object SettingsKeys {
     val homePresetUpdated = booleanPreferencesKey("home_preset_updated")
     val tasksMoved = booleanPreferencesKey("tasks_moved")
     val portalLayout = booleanPreferencesKey("portal_layout_v1")
+    val doorWatchWidget = booleanPreferencesKey("doorwatch_widget_v1")
     val homePage = stringPreferencesKey("home_page")
     val resumeLast = booleanPreferencesKey("resume_last")
     val lastPage = stringPreferencesKey("last_page")
@@ -160,6 +161,7 @@ class ConsoleRepository(context: Context) {
         val upgrade = prefs[SettingsKeys.homePresetUpdated] != true
         val moveTasks = prefs[SettingsKeys.tasksMoved] != true
         val migratePortal = prefs[SettingsKeys.portalLayout] != true
+        val addDoorWatch = prefs[SettingsKeys.doorWatchWidget] != true
         database.withTransaction {
             if (dao.pageCount() == 0) {
                 seedPages()
@@ -170,6 +172,9 @@ class ConsoleRepository(context: Context) {
                 val ids = migrated.mapTo(mutableSetOf()) { it.id }
                 old.filterNot { it.id in ids }.forEach { dao.removeWidget(it.id) }
                 migrated.filterNot { it in old }.forEach { dao.putWidget(it) }
+            }
+            if (addDoorWatch && dao.hasPage("pc")) {
+                doorWatchSlot(dao.pageWidgets("pc"))?.let { dao.putWidget(it) }
             }
             if (moveTasks && dao.hasPage("calendar")) {
                 val oldCards = dao.pageWidgets("notes").filter { it.kind == "checklist" }
@@ -189,10 +194,11 @@ class ConsoleRepository(context: Context) {
                     }) dao.putWidget(preset.single { it.kind == "apps" })
             }
         }
-        if (upgrade || moveTasks || migratePortal) settings.edit {
+        if (upgrade || moveTasks || migratePortal || addDoorWatch) settings.edit {
             it[SettingsKeys.homePresetUpdated] = true
             it[SettingsKeys.tasksMoved] = true
             it[SettingsKeys.portalLayout] = true
+            it[SettingsKeys.doorWatchWidget] = true
         }
     }
 

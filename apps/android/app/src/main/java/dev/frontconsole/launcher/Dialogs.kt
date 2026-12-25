@@ -195,7 +195,7 @@ private val widgetNames = listOf(
     "checklist" to "Google 할 일", "month" to "달력", "agenda" to "일정", "calendar_status" to "캘린더 상태",
     "next" to "다음 일정", "character" to "캐릭터", "pc_status" to "PC 상태", "sync" to "PC 동기화",
     "pc_controls" to "미디어 · 볼륨", "clipboard" to "클립보드", "apps" to "설치 앱", "nethunter" to "NetHunter",
-    "nethunter_terminal" to "NetHunter Terminal", "homelab" to "홈랩")
+    "nethunter_terminal" to "NetHunter Terminal", "homelab" to "홈랩", "doorwatch" to "DoorWatch")
 
 internal val widgetSizes = listOf(1 to 1, 2 to 1, 2 to 2, 1 to 2)
 
