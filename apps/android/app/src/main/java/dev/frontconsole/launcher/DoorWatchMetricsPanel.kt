@@ -38,7 +38,7 @@ private fun rate(errors: Int, count: Int) = if (count == 0) "판정 없음" else
     String.format(Locale.KOREA, "%d/%d · %.1f%%", errors, count, 100.0 * errors / count)
 
 @Composable
-internal fun DoorWatchMetricsPanel(metrics: DoorWatchMetrics, monitoring: Boolean) {
+internal fun DoorWatchMetricsPanel(metrics: DoorWatchMetrics, monitoring: Boolean, model: String? = null) {
     val context = LocalContext.current
     val trial by metrics.trial.collectAsState()
     val current = trial?.takeIf { monitoring }
@@ -46,8 +46,10 @@ internal fun DoorWatchMetricsPanel(metrics: DoorWatchMetrics, monitoring: Boolea
         .background(Tokens.cardAlt, RoundedCornerShape(16.dp)).padding(15.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("조명별 얼굴 인식 비교", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        if (model != null) Text("기본 YuNet + SFace와 $model 비교 · 측정을 마치면 이전 모델로 돌아갑니다.",
+            color = Tokens.subdued, fontSize = 14.sp, lineHeight = 20.sp)
         if (current != null) {
-            TrialResults(current, context)
+            TrialResults(current, context, model)
             if (current.running) {
                 OutlinedButton(metrics::finish, Modifier.fillMaxWidth()) { Text("측정 마치고 자동 전환 재개") }
             } else {
@@ -75,7 +77,7 @@ internal fun DoorWatchMetricsPanel(metrics: DoorWatchMetrics, monitoring: Boolea
 }
 
 @Composable
-private fun TrialResults(trial: DoorWatchMetrics.Trial, context: Context) {
+private fun TrialResults(trial: DoorWatchMetrics.Trial, context: Context, model: String?) {
     var seconds by remember(trial.startedAt) { mutableLongStateOf(DoorWatchMetrics.DURATION_MS / 1000) }
     var thermal by remember(trial.startedAt) { mutableStateOf("확인 중") }
     LaunchedEffect(trial.startedAt, trial.running) {
@@ -92,11 +94,13 @@ private fun TrialResults(trial: DoorWatchMetrics.Trial, context: Context) {
     val phase = if (trial.running) "측정 중 · ${seconds}초 이내 종료" else "측정 완료"
     Text("$kind · $phase", color = Tokens.accent, fontWeight = FontWeight.SemiBold)
     if (trial.running) Text("현재 경계 상태를 유지하고 있어요.", fontSize = 14.sp)
-    Text("기존 방식   ${rate(trial.baselineErrors, trial.compared)}", fontSize = 15.sp)
-    Text("조명별 등록·연속 확인   ${rate(trial.enhancedErrors, trial.compared)}", fontSize = 15.sp)
+    Text("YuNet + SFace 기본   ${rate(trial.baselineErrors, trial.compared)}", fontSize = 15.sp)
+    Text("${model ?: "조명별 등록"}·연속 확인   ${rate(trial.enhancedErrors, trial.compared)}", fontSize = 15.sp)
     Text("전체 ${trial.frames}프레임 · 같은 화면 비교 ${trial.compared} · 제외 ${trial.frames - trial.compared}",
         color = Tokens.subdued, fontSize = 13.sp, lineHeight = 19.sp)
     val timing = trial.meanMs?.let { "평균 ${it}ms · 최대 ${trial.peakMs}ms" } ?: "측정값 없음"
-    Text("공통 처리 시간  $timing\n기기 발열  $thermal",
+    if (trial.timedPairs > 0) Text("평균 처리 시간 · 새 모델 ${trial.activeMs / trial.timedPairs}ms · 기본 모델 및 결과 전달 ${trial.referenceMs / trial.timedPairs}ms",
+        fontSize = 14.sp, lineHeight = 21.sp)
+    Text("전체 처리 시간  $timing\n기기 발열  $thermal",
         fontSize = 14.sp, lineHeight = 21.sp)
 }

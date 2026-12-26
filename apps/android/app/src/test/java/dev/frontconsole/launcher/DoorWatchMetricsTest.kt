@@ -10,6 +10,16 @@ class DoorWatchMetricsTest {
     private val metrics = DoorWatchMetrics()
     private val result get() = requireNotNull(metrics.trial.value)
 
+    @Test fun dualInferenceTimesAreOnlyComputedOnCompletedPairs() {
+        metrics.start(true, 0)
+        metrics.record(true, true, 70, 100, true, 40)
+        metrics.record(false, true, 80, 500, true, 55)
+        metrics.record(null, null, 80, 900)
+        assertEquals(2, result.timedPairs)
+        assertEquals(95L, result.activeMs)
+        assertEquals(55L, result.referenceMs)
+    }
+
     @Test fun noFaceCountsAgainstOwnerButCannotCountAsAnImpostorRejection() {
         metrics.start(owner = false, now = 100)
         metrics.record(false, false, 50, 400, hasFace = false)

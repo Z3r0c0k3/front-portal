@@ -50,22 +50,22 @@ internal class DoorWatchFaceProfile private constructor(private val views: List<
     }
 
     fun encode(): String = if (views.size == 1) views.first().face.encode() else
-        PREFIX + views.joinToString("|") { "${it.turn},${it.face.encode()}" }
+        views.first().face.space.prefix + "-v2:" + views.joinToString("|") { "${it.turn},${it.face.encode()}" }
 
     companion object {
-        private const val PREFIX = "sface-2021dec-v2:"
         private const val MIN_TURN = 0.10
         private const val SIDE_SAMPLES = 3
 
-        fun decode(encoded: String): DoorWatchFaceProfile {
-            if (!encoded.startsWith(PREFIX)) {
+        fun decode(encoded: String, space: FaceSpace = FaceSpace()): DoorWatchFaceProfile {
+            val prefix = space.prefix + "-v2:"
+            if (!encoded.startsWith(prefix)) {
                 // Keep using the existing encrypted v1 descriptor until the owner re-enrolls.
-                return DoorWatchFaceProfile(listOf(View(0.0, DoorWatchFaceTemplate.decode(encoded))))
+                return DoorWatchFaceProfile(listOf(View(0.0, DoorWatchFaceTemplate.decode(encoded, space))))
             }
-            val views = encoded.removePrefix(PREFIX).split('|').map { item ->
+            val views = encoded.removePrefix(prefix).split('|').map { item ->
                 val turn = item.substringBefore(',').toDouble()
                 require(turn in -0.48..0.48)
-                View(turn, DoorWatchFaceTemplate.decode(item.substringAfter(',')))
+                View(turn, DoorWatchFaceTemplate.decode(item.substringAfter(','), space))
             }
             require(views.size == 3 && views[1].turn < views[0].turn && views[2].turn > views[0].turn)
             return DoorWatchFaceProfile(views)

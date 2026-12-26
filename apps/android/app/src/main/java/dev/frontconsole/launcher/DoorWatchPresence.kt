@@ -34,7 +34,11 @@ internal data class FaceObservation(
     val baseline: Boolean? = null,
     val turn: Double = 0.0,
     val light: FaceLighting? = null,
-    val luma: Double = Double.NaN
+    val luma: Double = Double.NaN,
+    val benchmark: Boolean? = null,
+    val activeMs: Long? = null,
+    val referenceFace: Boolean = false,
+    val packId: String? = null
 )
 
 /** Confirmation needs the current frame and at least one other recent match.

@@ -157,6 +157,7 @@ private fun DoorWatchDetails(watch: DoorWatch) {
         })
         StatusLine("방문 카메라", state?.cameraLabel ?: "확인 대기")
         StatusLine("얼굴 등록", if (watch.registered) "완료" else "미등록")
+        if (watch.registered) StatusLine("인식 모델", watch.models.title)
         if (watch.profileLabel.isNotEmpty()) StatusLine("얼굴 대조", watch.profileLabel)
         StatusLine("본인 확인", when {
             watch.enrolling -> "등록 중"
@@ -293,6 +294,25 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
         }
     }
 
+    fun modelAction(block: suspend () -> Unit) {
+        perform {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "모델 파일을 처리하지 못했습니다. 파일 경로, 지문, 설명서의 ONNX 형식을 확인하세요."
+            } catch (_: LinkageError) {
+                error = "이 기기에서는 해당 모델을 실행할 수 없습니다."
+            }
+        }
+    }
+    val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            lockManagement()
+            modelAction { watch.models.stage(uri) }
+        }
+    }
     val paired = watch.client != null
     ConsoleDialog("DoorWatch", onDismiss = { if (!busy) dismiss() }, enabled = !busy, secure = true) {
         item { DoorWatchDetails(watch) }
@@ -323,6 +343,8 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
             val needsPin = !legacy && previous == null && checkedPin.isEmpty()
             Text(if (!paired) "DoorWatch 서버에 연결" else "등록 정보 관리",
                 Modifier.padding(top = 12.dp), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            if (watch.models.pending != null) Text("모델을 설치하려면 관리 잠금을 다시 풀어 주세요.",
+                color = Tokens.accent, fontSize = 14.sp)
             if (requestVerification) {
                 Text(watch.verificationPrompt, Modifier.padding(top = 12.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite },
@@ -416,16 +438,33 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
                     val name = when (watch.targetLight) {
                         FaceLighting.DAY -> "주간"
                         FaceLighting.NIGHT -> "야간"
-                        null -> "기본"
+                        null -> if (watch.registeringEdge) "EdgeFace" else "기본"
                     }
                     Text("$name 얼굴 등록 중", fontWeight = FontWeight.Bold)
                     Text(watch.feedback, color = Tokens.accent)
                     OutlinedButton(watch::cancelEnrollment) { Text("등록 취소") }
                 }
                 watch.registered -> {
+                    if (!confirmDelete) DoorWatchModelPanel(watch, !busy && !measuring,
+                        pick = {
+                            try {
+                                modelPicker.launch("*/*")
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                error = "파일 선택기가 없습니다. 앱 폴더에서 읽기를 사용하세요."
+                            }
+                        },
+                        readFile = { modelAction { watch.models.stage(null) } },
+                        install = {
+                            val generation = lockGeneration
+                            modelAction {
+                                watch.models.install { unlocked && lockGeneration == generation &&
+                                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
+                            }
+                        }, run = ::modelAction)
                     LightingOptions(watch, !busy && !measuring && !confirmDelete)
-                    if (!confirmDelete) DoorWatchMetricsPanel(watch.metrics, watch.monitoring && !busy)
-                    if (confirmDelete) Text("이 기기의 기본·주간·야간 얼굴 정보를 모두 삭제할까요?",
+                    if (!confirmDelete) DoorWatchMetricsPanel(watch.metrics, watch.monitoring && !busy,
+                        watch.models.installed?.takeIf { watch.models.registered }?.title)
+                    if (confirmDelete) Text("추가 모델과 이 기기의 기본·주간·야간 얼굴 정보를 모두 삭제할까요?",
                         Modifier.padding(top = 12.dp), color = Tokens.danger)
                     TextButton({
                         if (!confirmDelete) confirmDelete = true

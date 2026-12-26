@@ -19,7 +19,10 @@ internal class DoorWatchMetrics(private val onBoundary: () -> Unit = {}) {
         val baselineErrors: Int = 0,
         val enhancedErrors: Int = 0,
         val totalMs: Long = 0,
-        val peakMs: Long = 0
+        val peakMs: Long = 0,
+        val timedPairs: Int = 0,
+        val activeMs: Long = 0,
+        val referenceMs: Long = 0
     ) {
         val meanMs get() = if (frames == 0) null else (totalMs + frames / 2) / frames
     }
@@ -37,7 +40,8 @@ internal class DoorWatchMetrics(private val onBoundary: () -> Unit = {}) {
     }
 
     /** Use elapsedRealtime at completion and the time since camera capture. */
-    fun record(baseline: Boolean?, enhanced: Boolean?, latencyMs: Long, now: Long, hasFace: Boolean = true) {
+    fun record(baseline: Boolean?, enhanced: Boolean?, latencyMs: Long, now: Long, hasFace: Boolean = true,
+               activeMs: Long? = null) {
         val current = result.value?.takeIf { it.running } ?: return
         if (now - current.startedAt >= DURATION_MS) return finish()
         if (latencyMs !in 0L..DoorWatchPresence.EXPIRES_MS || now < current.startedAt) return
@@ -49,6 +53,7 @@ internal class DoorWatchMetrics(private val onBoundary: () -> Unit = {}) {
         // An empty scene cannot demonstrate successful rejection of an impostor.
         val paired = baseline != null && enhanced != null && (current.owner || hasFace)
         val count = current.frames + 1
+        val measured = activeMs?.takeIf { it in 0L..latencyMs }
         result.value = current.copy(
             running = count < MAX_FRAMES,
             frames = count,
@@ -56,7 +61,10 @@ internal class DoorWatchMetrics(private val onBoundary: () -> Unit = {}) {
             baselineErrors = current.baselineErrors + if (paired && baseline != current.owner) 1 else 0,
             enhancedErrors = current.enhancedErrors + if (paired && enhanced != current.owner) 1 else 0,
             totalMs = current.totalMs + latencyMs,
-            peakMs = maxOf(current.peakMs, latencyMs)
+            peakMs = maxOf(current.peakMs, latencyMs),
+            timedPairs = current.timedPairs + if (measured == null) 0 else 1,
+            activeMs = current.activeMs + (measured ?: 0),
+            referenceMs = current.referenceMs + (measured?.let { latencyMs - it } ?: 0)
         )
         if (!running) onBoundary()
     }

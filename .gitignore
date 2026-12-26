@@ -29,6 +29,10 @@ google-services.json
 *.key
 *.keystore
 *.jks
+*.dwmodel
+*.onnx
+*.pt
+*.pth
 adbkey*
 *.sqlite*
 connection.json

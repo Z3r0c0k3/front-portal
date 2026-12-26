@@ -36,6 +36,14 @@ internal class DoorWatch(private val context: Context) {
         private set
     var registered by mutableStateOf(false)
         private set
+    val models = DoorWatchModels(context)
+    var registeringEdge by mutableStateOf(false)
+        private set
+    fun capturePack(comparing: Boolean) = when {
+        verifying -> null
+        registeringEdge || (comparing && models.registered) -> models.installed
+        else -> models.active
+    }
     var enrolling by mutableStateOf(false)
         private set
     var targetLight by mutableStateOf<FaceLighting?>(null)
@@ -79,7 +87,19 @@ internal class DoorWatch(private val context: Context) {
         client == null -> "연결하기"
         else -> status?.modeLabel ?: "연결 중"
     }
-    val monitoring get() = registered && permitted && status?.mode == "auto" && !enrolling
+    val monitoring get() = registered && permitted && status?.mode == "auto" && !enrolling &&
+        !(verifying && models.enabled)
+
+    suspend fun useEdge(value: Boolean) {
+        check(!enrolling && !verifying && !metrics.running)
+        val lights = withContext(Dispatchers.IO) { DoorWatchFaceStore.additions(context, value) }
+        metrics.stop()
+        models.select(value)
+        additions = lights
+        acceptFramesFrom = SystemClock.elapsedRealtime()
+        resetSample()
+        changed.trySend(Unit)
+    }
 
     fun useOriginal(value: Boolean) {
         if (verifying || enrolling || metrics.running) return
@@ -89,10 +109,14 @@ internal class DoorWatch(private val context: Context) {
         changed.trySend(Unit)
     }
 
-    fun beginEnrollment(light: FaceLighting? = null) {
-        if (!permitted || verifying || metrics.running || enrolling || registered != (light != null)) return
+    fun beginEnrollment(light: FaceLighting? = null, edge: Boolean = false) {
+        if (!permitted || verifying || metrics.running || enrolling) return
+        if (edge) {
+            if (!registered || light != null || models.installed == null || models.registered) return
+        } else if (registered != (light != null)) return
         metrics.stop()
         resetSample()
+        registeringEdge = edge
         targetLight = light
         enrolling = true
         changed.trySend(Unit)
@@ -100,6 +124,7 @@ internal class DoorWatch(private val context: Context) {
 
     fun cancelEnrollment() {
         enrolling = false
+        registeringEdge = false
         targetLight = null
         resetSample()
     }
@@ -107,6 +132,7 @@ internal class DoorWatch(private val context: Context) {
     fun startVerification() {
         if (!registered || !permitted || enrolling || client == null || verifying || metrics.running) return
         val check = DoorWatchVerification(SystemClock.elapsedRealtime())
+        if (models.enabled) resetSample()
         verificationPassed = false
         verificationPrompt = check.prompt
         verification = check
@@ -116,7 +142,7 @@ internal class DoorWatch(private val context: Context) {
         verification = null
         verificationPassed = false
         verificationPrompt = ""
-        if (!monitoring) resetSample()
+        if (!monitoring || models.enabled) resetSample()
     }
 
     suspend fun expireVerification() {
@@ -128,7 +154,10 @@ internal class DoorWatch(private val context: Context) {
     suspend fun load() {
         try {
             registered = withContext(Dispatchers.IO) { DoorWatchFaceStore.registered(context) }
-            if (registered) additions = withContext(Dispatchers.IO) { DoorWatchFaceStore.additions(context) }
+            if (registered) {
+                models.load()
+                additions = withContext(Dispatchers.IO) { DoorWatchFaceStore.additions(context, models.enabled) }
+            }
             client = withContext(Dispatchers.IO) { secret.read()?.let(DoorWatchClient::parse) }
         } catch (e: CancellationException) {
             throw e
@@ -163,7 +192,8 @@ internal class DoorWatch(private val context: Context) {
         check(!enrolling)
         metrics.stop()
         cancelVerification()
-        check(withContext(Dispatchers.IO) { DoorWatchFaceStore.delete(context) })
+        models.remove()
+        withContext(Dispatchers.IO) { DoorWatchFaceStore.delete(context, false) }
         registered = false
         additions = emptySet()
         useOriginal(false)
@@ -171,12 +201,15 @@ internal class DoorWatch(private val context: Context) {
 
     fun enrolled() {
         targetLight?.let { additions = additions + it }
-        registered = true
+        if (registeringEdge) models.enrolled() else registered = true
         cancelEnrollment()
     }
 
     fun sample(frame: FaceObservation) {
         if (frame.capturedAt < acceptFramesFrom) return
+        // A delayed result from an optional model must never unlock management
+        // or be accepted after a measurement switches back to the live engine.
+        if (frame.selected != null && frame.packId != capturePack(metrics.running)?.space?.packId) return
         val now = SystemClock.elapsedRealtime()
         val elapsed = now - frame.capturedAt
         val fresh = elapsed in 0L..DoorWatchPresence.EXPIRES_MS
@@ -184,7 +217,11 @@ internal class DoorWatch(private val context: Context) {
         val original = frame.baseline.takeIf { fresh }
         val enhanced = consensus.observe(selected, frame.capturedAt, frame.light)
         val inTrial = metrics.running
-        if (inTrial) metrics.record(original, enhanced, elapsed, now, frame.luma.isFinite())
+        if (inTrial) {
+            val reference = if (models.registered) frame.benchmark else original
+            val comparable = frame.luma.isFinite() && (!models.registered || frame.referenceFace)
+            metrics.record(reference, enhanced, elapsed, now, comparable, frame.activeMs)
+        }
         // A first positive still needs confirmation. It is not an absence.
         val present = if (originalOnly) original else enhanced.takeUnless { selected == true && it != true }
         val updated = observations.sample(present.takeUnless { inTrial }, frame.capturedAt, now)
@@ -270,6 +307,7 @@ internal fun rememberDoorWatch(): DoorWatch {
     val watch = remember(context) { DoorWatch(context) }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val foreground = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    val trial by watch.metrics.trial.collectAsState()
     LaunchedEffect(watch) { watch.load() }
     LaunchedEffect(foreground) {
         watch.permitted = foreground && context.hasDoorWatchCamera()
@@ -305,6 +343,8 @@ internal fun rememberDoorWatch(): DoorWatch {
         enabled = foreground && watch.permitted && (watch.enrolling || watch.monitoring || watch.verifying),
         enrolling = watch.enrolling,
         addition = watch.targetLight,
+        pack = watch.capturePack(trial?.running == true),
+        comparing = trial?.running == true,
         onSample = watch::sample,
         onEnrolled = watch::enrolled
     )
