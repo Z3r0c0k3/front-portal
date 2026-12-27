@@ -303,7 +303,7 @@ internal fun PortalDialog(panel: String, portal: PortalHub, state: PortalState, 
             if (running) item { PcSelector(state, portal) }
             item {
                 MediaButtons(state, portal, false, 56, {}, openHub)
-                Text(if (!running) "동기화 허브를 시작해 주세요." else state.feedback ?: "선택한 PC의 미디어 키를 제어해요.",
+                Text(if (!running) "허브 연결 상태는 상단 허브에서 확인하세요." else state.feedback ?: "선택한 PC의 미디어 키를 제어해요.",
                     Modifier.padding(top = 14.dp),
                     color = Tokens.subdued, fontSize = 14.sp)
                 TextButton(openHub) { Text("PC 동기화 설정", color = Tokens.accent) }
@@ -314,7 +314,7 @@ internal fun PortalDialog(panel: String, portal: PortalHub, state: PortalState, 
             item {
                 Column(Modifier.fillMaxWidth().background(Tokens.tint, RoundedCornerShape(18.dp)).padding(16.dp)) {
                     Pictogram("clipboard", Modifier.size(46.dp))
-                    Text(if (!running) "동기화 허브를 시작해 주세요" else clip?.let { "${it.sender} · ${it.label}" } ?: "공유한 항목이 없어요",
+                    Text(if (!running) "허브 연결 대기 중" else clip?.let { "${it.sender} · ${it.label}" } ?: "공유한 항목이 없어요",
                         Modifier.padding(top = 10.dp), fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     if (clip != null) {
                         val until = Instant.ofEpochMilli(clip.expiresAt).atZone(ZoneId.systemDefault())

@@ -22,6 +22,10 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val model: ConsoleViewModel by viewModels()
+    override fun onStart() {
+        super.onStart()
+        HubService.ensure(this)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -48,7 +52,8 @@ private fun Launcher(model: ConsoleViewModel, activity: ComponentActivity, mode:
         if (keepScreenOn) activity.window.addFlags(flag) else activity.window.clearFlags(flag)
     }
     val hub = model.hub
-    val running by hub.active.collectAsStateWithLifecycle()
+    val hubState by hub.status.collectAsStateWithLifecycle()
+    val running = hubState == HubStatus.ONLINE
     val portal by hub.portal.state.collectAsStateWithLifecycle()
     val devices by model.devices.collectAsStateWithLifecycle()
     val synced by hub.lastSync.collectAsStateWithLifecycle()
@@ -60,7 +65,9 @@ private fun Launcher(model: ConsoleViewModel, activity: ComponentActivity, mode:
         if (value) { delay(remaining); value = false }
     }
     val pc = when {
-        !running -> PcState.STOPPED
+        hubState == HubStatus.RESTRICTED -> PcState.RESTRICTED
+        hubState == HubStatus.RETRYING -> PcState.RETRYING
+        !running -> PcState.STARTING
         fresh -> PcState.SYNCED
         devices.any { !it.revoked } -> PcState.WAITING
         else -> PcState.UNPAIRED

@@ -12,8 +12,9 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 class ConsoleViewModel(application: Application) : AndroidViewModel(application) {
-    internal val repo = ConsoleRepository(application)
-    internal val hub = HubServer(repo, application)
+    private val portalApp = application as PortalApplication
+    internal val repo = portalApp.repo
+    internal val hub = portalApp.hub
     internal val updates = AppUpdates(application, viewModelScope)
     internal val appearance = repo.appearance.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     internal val keepScreenOn = repo.keepScreenOn.stateIn(viewModelScope, SharingStarted.Eagerly, true)
@@ -22,7 +23,6 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     internal val figureVoice = repo.figureVoice.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     internal val devices = repo.dao.devices().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     internal fun setAppearance(value: Appearance) = viewModelScope.launch { repo.setAppearance(value) }
-    override fun onCleared() { hub.stop() }
     val pages = repo.dao.pages().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val widgets = repo.dao.widgets().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val notes = repo.dao.notes().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

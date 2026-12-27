@@ -99,7 +99,7 @@ try {
     }
     $result = Invoke-PortalTool $adb @('-s', $target, 'install', '-r', $candidate)
     if (!($result -match '^Success$')) { throw '업데이트 성공 여부를 확인하지 못했습니다.' }
-    Write-Host '업데이트 완료. 프론트2에서 Front PORTAL을 열고 인프라 제어 → PC 동기화 → 허브 시작을 눌러 주세요.'
+    Write-Host '업데이트 완료. 0.11.1부터 허브가 자동으로 시작됩니다. 연결되지 않으면 프론트2에서 Front PORTAL을 다시 열고 인프라 제어 → PC 동기화에서 상태를 확인하세요.'
 } finally {
     Remove-Item -LiteralPath $apk, $sums, $cert, $installedApk, $localApk -Force -ErrorAction SilentlyContinue
     if (!(Get-ChildItem -LiteralPath $dir -Force)) { Remove-Item -LiteralPath $dir }
