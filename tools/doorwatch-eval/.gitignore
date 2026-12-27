@@ -1,0 +1,14 @@
+*
+!.gitignore
+!README.md
+!evaluate.py
+!test_evaluate.py
+!pack/
+!pack/*.py
+!pack/README.md
+!edgeface/
+!edgeface/*.py
+!edgeface/README.md
+!edgeface/requirements*.txt
+!prepare_scrfd.py
+!test_prepare_scrfd.py

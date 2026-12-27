@@ -4,7 +4,8 @@ internal class FaceRead(
     val message: String,
     val face: DoorWatchFaceTemplate? = null,
     val turn: Double = 0.0,
-    val unavailable: Boolean = false
+    val unavailable: Boolean = false,
+    val luma: Double = Double.NaN
 ) {
     fun matches(profile: DoorWatchFaceProfile): Boolean? =
         if (unavailable) null else face?.let { profile.matches(it, turn) } == true
@@ -25,13 +26,59 @@ internal class FaceRead(
     }
 }
 
+/** Only send decisions and pose to the UI. Embeddings stay inside the capture session. */
+internal data class FaceObservation(
+    val message: String,
+    val capturedAt: Long,
+    val selected: Boolean? = null,
+    val baseline: Boolean? = null,
+    val turn: Double = 0.0,
+    val light: FaceLighting? = null,
+    val luma: Double = Double.NaN,
+    val benchmark: Boolean? = null,
+    val activeMs: Long? = null,
+    val referenceFace: Boolean = false,
+    val packId: String? = null
+)
+
+/** Confirmation needs the current frame and at least one other recent match.
+ * Never extend a positive into the absence interval with an old vote. */
+internal class DoorWatchConsensus {
+    private var last: Long? = null
+    private var votes = 0
+    private var profile: FaceLighting? = null
+
+    fun reset() {
+        votes = 0
+        last = null
+        profile = null
+    }
+
+    fun observe(match: Boolean?, now: Long, selected: FaceLighting?): Boolean? {
+        val gap = last?.let { now - it }
+        if (match == null || (gap != null && gap <= 0)) {
+            reset()
+            return null
+        }
+        // Null on a positive means the original profile. On a miss there
+        // may be no face to select a profile from at all.
+        val hasProfile = match || selected != null
+        if ((gap != null && gap > DoorWatchPresence.EXPIRES_MS) || (hasProfile && selected != profile)) reset()
+        last = now
+        if (hasProfile) profile = selected
+        val confirmed = match && votes != 0
+        votes = ((votes shl 1) or (if (match) 1 else 0)) and 3
+        return confirmed
+    }
+}
+
 /** Only the server may change the armed state. These timers drive polling and
  * the widget, including when the details dialog is closed. Times are monotonic. */
 internal class DoorWatchPresence {
     companion object {
         const val POLL_MS = 900L
         private const val ABSENCE_MS = 5_000L
-        private const val EXPIRES_MS = 2_000L
+        const val EXPIRES_MS = 2_000L
         private const val SERVER_TIMEOUT_MS = 3_500L
     }
 

@@ -38,21 +38,50 @@ import org.opencv.objdetect.FaceRecognizerSF
 import java.io.File
 
 internal object DoorWatchFaceStore {
-    private fun secret(context: Context) =
-        DeviceSecret(context, "doorwatch-face.bin", "front.doorwatch.face.v1")
+    private fun secret(context: Context, edge: Boolean, light: FaceLighting? = null): DeviceSecret {
+        if (!edge && light == null) return DeviceSecret(context, "doorwatch-face.bin", "front.doorwatch.face.v1")
+        val engine = if (edge) "edgeface" else "sface"
+        val id = light?.name?.lowercase() ?: "original"
+        return DeviceSecret(context, "doorwatch-$engine-$id.bin", "front.doorwatch.$engine.$id.v1")
+    }
+    fun registered(context: Context, edge: Boolean = false) = secret(context, edge).exists
+    fun additions(context: Context, edge: Boolean = false) =
+        FaceLighting.entries.filter { secret(context, edge, it).exists }.toSet()
+    fun delete(context: Context, edge: Boolean) {
+        for (light in additions(context, edge)) secret(context, edge, light).clear()
+        if (registered(context, edge)) secret(context, edge).clear()
+    }
 
-    fun registered(context: Context) = secret(context).exists
-    fun delete(context: Context) = runCatching { secret(context).clear() }.isSuccess
+    fun load(context: Context, pack: DoorWatchModelPack? = null): FaceProfiles {
+        val space = pack?.space ?: FaceSpace()
+        val original = DoorWatchFaceProfile.decode(checkNotNull(secret(context, pack != null).read()), space)
+        fun read(light: FaceLighting) = runCatching {
+            secret(context, pack != null, light).read()?.let { DoorWatchFaceProfile.decode(it, space) }
+                ?.takeIf { original.acceptsViews(it) }
+        }.getOrNull()
+        return FaceProfiles(original, read(FaceLighting.DAY), read(FaceLighting.NIGHT))
+    }
 
-    fun load(context: Context) = DoorWatchFaceProfile.decode(checkNotNull(secret(context).read()))
-    fun save(context: Context, profile: DoorWatchFaceProfile) = secret(context).save(profile.encode())
+    fun save(context: Context, profile: DoorWatchFaceProfile, light: FaceLighting?, pack: DoorWatchModelPack?) {
+        val encoded = profile.encode()
+        DoorWatchFaceProfile.decode(encoded, pack?.space ?: FaceSpace())
+        if (light == null) {
+            check(!registered(context, pack != null))
+        } else {
+            check(load(context, pack).acceptsAddition(profile))
+        }
+        secret(context, pack != null, light).save(encoded)
+    }
 }
 
 @Composable
 internal fun DoorWatchFaceCapture(
     enabled: Boolean,
     enrolling: Boolean,
-    onSample: (Boolean?, String, Double, Long) -> Unit,
+    addition: FaceLighting?,
+    pack: DoorWatchModelPack?,
+    comparing: Boolean,
+    onSample: (FaceObservation) -> Unit,
     onEnrolled: () -> Unit
 ) {
     if (!enabled) return
@@ -60,15 +89,14 @@ internal fun DoorWatchFaceCapture(
     val owner = LocalLifecycleOwner.current
     val sample by rememberUpdatedState(onSample)
     val enrolled by rememberUpdatedState(onEnrolled)
-    LaunchedEffect(owner, enrolling) {
+    val trial by rememberUpdatedState(comparing)
+    LaunchedEffect(owner, enrolling, addition, pack) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            fun pause(message: String) = sample(null, message, 0.0, SystemClock.elapsedRealtime())
+            fun pause(message: String) = sample(FaceObservation(message, SystemClock.elapsedRealtime()))
             pause("카메라 준비 중")
             while (isActive) {
                 try {
-                    captureFaces(context, owner, enrolling) { present, message, turn, capturedAt ->
-                        sample(present, message, turn, capturedAt)
-                    }
+                    captureFaces(context, owner, enrolling, addition, pack, { trial }) { sample(it) }
                     if (enrolling) enrolled()
                     break
                 } catch (e: CancellationException) {
@@ -88,15 +116,36 @@ internal fun DoorWatchFaceCapture(
 // Reuse the two native networks across lifecycle changes. They must not run concurrently.
 private val faceWorker = Dispatchers.Default.limitedParallelism(1)
 private var networks: FaceNetworks? = null
+private var alternate: DoorWatchEdgeFace? = null
+
+internal suspend fun checkFacePack(pack: DoorWatchModelPack) = withContext(faceWorker) {
+    check(OpenCVLoader.initLocal())
+    DoorWatchEdgeFace(pack).validate()
+}
+
+internal suspend fun forgetFacePack() = withContext(faceWorker) { alternate = null }
 
 private suspend fun captureFaces(
     context: Context,
     owner: LifecycleOwner,
     enrolling: Boolean,
-    sample: (Boolean?, String, Double, Long) -> Unit
+    addition: FaceLighting?,
+    pack: DoorWatchModelPack?,
+    comparing: () -> Boolean,
+    sample: (FaceObservation) -> Unit
 ) {
-    val profile = if (enrolling) null else withContext(Dispatchers.IO) { DoorWatchFaceStore.load(context) }
-    val enrollment = DoorWatchFaceProfile.Enrollment()
+    val profiles = if (enrolling && addition == null) null
+        else withContext(Dispatchers.IO) { DoorWatchFaceStore.load(context, pack) }
+    val base = if (pack == null) null else withContext(Dispatchers.IO) { DoorWatchFaceStore.load(context) }
+    val edge = pack?.let { selected ->
+        withContext(faceWorker) {
+            check(OpenCVLoader.initLocal())
+            alternate?.takeIf { it.pack === selected } ?: DoorWatchEdgeFace(selected).also { alternate = it }
+        }
+    }
+    val anchor = base?.original?.takeIf { enrolling && addition == null }
+    val selector = DoorWatchLighting()
+    var enrollment = DoorWatchFaceProfile.Enrollment()
     val engine = withContext(faceWorker) {
         networks ?: FaceNetworks(context).also { networks = it }
     }
@@ -122,12 +171,22 @@ private suspend fun captureFaces(
                 if (now >= nextFrame) {
                     nextFrame = now + 400
                     var light = Double.NaN
+                    var benchmark: Boolean? = null
+                    var referenceFace = false
+                    var elapsed: Long? = null
                     val reading = try {
-                        engine.read(image, enrolling) { light = it }
+                        val active = engine.read(image, enrolling, edge, anchor) { light = it }
+                        if (base != null && !enrolling && comparing()) {
+                            elapsed = SystemClock.elapsedRealtime() - now
+                            val reference = engine.read(image, false, null, null) {}
+                            benchmark = reference.matches(base.original)
+                            referenceFace = reference.face != null
+                        }
+                        active
                     } catch (_: Exception) {
                         null
                     }
-                    results.trySend(AnalyzedFrame(now, reading, light))
+                    results.trySend(AnalyzedFrame(now, reading, light, benchmark, elapsed, referenceFace))
                 }
             } finally {
                 image.close()
@@ -137,40 +196,58 @@ private suspend fun captureFaces(
         exposure = DoorWatchExposure(camera)
         while (true) {
             // A stalled CameraX session needs to be unbound and rebound.
-            val (capturedAt, reading, light) = withTimeoutOrNull(3_000L) { results.receive() }
+            val (capturedAt, reading, light, benchmark, elapsed, referenceFace) = withTimeoutOrNull(3_000L) { results.receive() }
                 ?: error("Camera frame timeout")
             if (reading == null) {
                 enrollment.interrupt()
-                sample(null, "영상 분석 오류 · 경계 상태 유지 중", 0.0, capturedAt)
+                sample(FaceObservation("영상 분석 오류 · 경계 상태 유지 중", capturedAt))
                 if (++failures >= 3) error("Repeated analysis failure")
                 continue
             }
             failures = 0
             if (light.isFinite()) exposure.observe(light, capturedAt)
+            fun hint(text: String) = sample(FaceObservation(text, capturedAt, luma = reading.luma))
             when {
                 reading.unavailable -> {
                     enrollment.interrupt()
-                    sample(null, reading.message, 0.0, capturedAt)
+                    hint(reading.message)
                 }
-                profile != null -> {
-                    val present = reading.matches(profile) == true
-                    sample(present, when {
+                !enrolling -> {
+                    val available = checkNotNull(profiles)
+                    val lighting = reading.face?.let { selector.select(reading.luma) }
+                    val profile = lighting?.let { available.select(it) } ?: available.original
+                    val baseline = reading.matches(available.original)
+                    val present = if (profile === available.original) baseline else reading.matches(profile)
+                    val message = when {
                         reading.face == null -> reading.message
-                        present -> "등록된 얼굴 확인"
+                        present == true -> "등록된 얼굴 확인"
                         else -> "본인 확인 중 · 카메라 쪽을 바라봐 주세요."
-                    }, reading.turn, capturedAt)
+                    }
+                    sample(FaceObservation(message, capturedAt, present, baseline, reading.turn,
+                        lighting.takeIf { profile !== available.original }, reading.luma, benchmark, elapsed,
+                        referenceFace, pack?.space?.packId))
                 }
                 reading.face == null -> {
                     enrollment.interrupt()
-                    sample(null, reading.message, 0.0, capturedAt)
+                    hint(reading.message)
+                }
+                addition != null && !DoorWatchLighting.allowsRegistration(addition, reading.luma) -> {
+                    enrollment.interrupt()
+                    hint(if (addition == FaceLighting.DAY) "주간 등록 · 얼굴에 빛을 조금 더 비춰 주세요."
+                        else "야간 등록 · 조명을 조금 낮춘 뒤 카메라를 바라봐 주세요.")
                 }
                 else -> {
                     val template = enrollment.add(reading.face, reading.turn)
                     if (template != null) {
-                        withContext(Dispatchers.IO) { DoorWatchFaceStore.save(context, template) }
+                        if (addition != null && profiles?.acceptsAddition(template) != true) {
+                            enrollment = DoorWatchFaceProfile.Enrollment()
+                            hint("기존 얼굴과 일치하지 않아 저장하지 않았습니다. 정면부터 다시 시도하세요.")
+                            continue
+                        }
+                        withContext(Dispatchers.IO) { DoorWatchFaceStore.save(context, template, addition, pack) }
                         return
                     }
-                    sample(null, enrollment.message, 0.0, capturedAt)
+                    hint(enrollment.message)
                 }
             }
         }
@@ -182,7 +259,8 @@ private suspend fun captureFaces(
     }
 }
 
-private data class AnalyzedFrame(val capturedAt: Long, val reading: FaceRead?, val light: Double)
+private data class AnalyzedFrame(val capturedAt: Long, val reading: FaceRead?, val light: Double,
+    val benchmark: Boolean?, val elapsed: Long?, val referenceFace: Boolean)
 
 private class FaceNetworks(context: Context) {
     init { check(OpenCVLoader.initLocal()) }
@@ -244,7 +322,8 @@ private class FaceNetworks(context: Context) {
         }
     }
 
-    fun read(image: ImageProxy, enrolling: Boolean, meter: (Double) -> Unit): FaceRead {
+    fun read(image: ImageProxy, enrolling: Boolean, edge: DoorWatchEdgeFace?,
+             anchor: DoorWatchFaceProfile?, meter: (Double) -> Unit): FaceRead {
         val plane = image.planes[0]
         check(plane.pixelStride == 4 && plane.buffer.isDirect)
         val rgba = Mat(image.height, image.width, CvType.CV_8UC4, plane.buffer, plane.rowStride.toLong())
@@ -268,12 +347,14 @@ private class FaceNetworks(context: Context) {
             Imgproc.cvtColor(frame, gray, Imgproc.COLOR_BGR2GRAY)
             val light = Core.mean(gray).`val`[0]
             meter(light)
-            detector.setInputSize(frame.size())
             val scene = if (light < 65.0) {
                 liftShadows(frame, corrected, light, crop = false)
                 corrected
             } else correctLight(frame, corrected, light)
-            detector.detect(scene, faces)
+            if (edge?.detector != null) edge.detector.detect(scene, faces) else {
+                detector.setInputSize(frame.size())
+                detector.detect(scene, faces)
+            }
             val count = if (faces.empty()) 0 else faces.rows()
             FaceRead.scene(count, light, enrolling)?.let { return it }
             val points = FloatArray(15)
@@ -302,11 +383,17 @@ private class FaceNetworks(context: Context) {
             if (!DoorWatchFaceQuality.usableCrop(mean.toArray()[0], deviation.toArray()[0])) {
                 return FaceRead("얼굴이 선명하게 보이지 않습니다.")
             }
-            recognizer.feature(input, feature)
-            val raw = FloatArray(DoorWatchFaceTemplate.DIMENSIONS)
-            check(feature.total() == raw.size.toLong())
-            feature.get(0, 0, raw)
-            return FaceRead("", DoorWatchFaceTemplate.from(raw), turn)
+            fun sface(): DoorWatchFaceTemplate {
+                recognizer.feature(input, feature)
+                val raw = FloatArray(DoorWatchFaceTemplate.DIMENSIONS)
+                check(feature.total() == raw.size.toLong())
+                feature.get(0, 0, raw)
+                return DoorWatchFaceTemplate.from(raw)
+            }
+            if (anchor != null && !anchor.matches(sface(), turn)) {
+                return FaceRead("기존 SFace에서 본인 확인이 필요합니다. 각도를 조금 줄여 주세요.")
+            }
+            return FaceRead("", edge?.recognize(input) ?: sface(), turn, luma = cropLight)
         } finally {
             feature.release()
             aligned.release()

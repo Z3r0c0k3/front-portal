@@ -29,6 +29,10 @@ google-services.json
 *.key
 *.keystore
 *.jks
+*.dwmodel
+*.onnx
+*.pt
+*.pth
 adbkey*
 *.sqlite*
 connection.json
@@ -43,6 +47,7 @@ connection.json
 /tools/*
 !/tools/figures/
 !/tools/release/
+!/tools/doorwatch-eval/
 /ellenjoe-voice/
 /*.glb
 /*.apk
