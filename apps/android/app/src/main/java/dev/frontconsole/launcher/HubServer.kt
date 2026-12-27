@@ -5,6 +5,7 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -20,12 +21,13 @@ import java.util.Base64
 import java.util.Collections
 import java.util.UUID
 import java.util.Timer
+import java.util.concurrent.Semaphore
 import kotlin.concurrent.schedule
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
 
-/** Foreground-process LAN hub. No root access or public port forwarding is used. */
+/** Shared LAN listeners. The service owns their lifetime, the launcher observes them. */
 class HubServer(private val repo: ConsoleRepository, private val context: Context) {
     internal val portal = PortalHub()
     private var timer: Timer? = null
@@ -33,78 +35,108 @@ class HubServer(private val repo: ConsoleRepository, private val context: Contex
     private var tlsServer: SSLServerSocket? = null
     private var certServer: ServerSocket? = null
     private val random = SecureRandom()
-    @Volatile private var oneTimeCode = ""
-    @Volatile private var codeDeadline = 0L
-    @Volatile private var failedCodes = 0
+    private val requestSlots = Semaphore(16)
+    internal val pairing = HubPairing(android.os.SystemClock::elapsedRealtime) { random.nextInt(1_000_000) }
     var fingerprint: String = ""; private set
-    var address: String = ""; private set
-    private val _active = MutableStateFlow(false)
-    val active = _active.asStateFlow()
-    val running get() = active.value
+    private val state = MutableStateFlow(HubStatus.STARTING)
+    internal val status = state.asStateFlow()
     private val _lastSync = MutableStateFlow<Pair<String, Long>?>(null)
     val lastSync = _lastSync.asStateFlow()
 
-    @Synchronized fun start(): Boolean {
-        if (running) return true
+    internal fun restricted() {
+        if (state.value != HubStatus.ONLINE) state.value = HubStatus.RESTRICTED
+    }
+
+    internal suspend fun serve() {
+        state.value = HubStatus.STARTING
+        try {
+            keepHubOnline {
+                val listening = start()
+                if (listening) status.first { it != HubStatus.ONLINE }
+                listening
+            }
+        } finally {
+            stop()
+        }
+    }
+
+    // Listeners bind to all interfaces. Resolve the displayed address even when
+    // Wi-Fi comes up later than the service or the LAN changes during pairing.
+    internal fun currentAddress(): String = runCatching {
+        Collections.list(NetworkInterface.getNetworkInterfaces()).asSequence()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { Collections.list(it.inetAddresses).asSequence() }
+            .filterIsInstance<Inet4Address>().firstOrNull { it.isSiteLocalAddress }?.hostAddress
+    }.getOrNull() ?: "네트워크 연결 확인 필요"
+
+    @Synchronized private fun start(): Boolean {
+        if (state.value == HubStatus.ONLINE) return true
         return try {
             val (keyStore, cert) = HubIdentity.loadOrCreate(context)
             fingerprint = MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString(":") { "%02X".format(it) }
-            address = Collections.list(NetworkInterface.getNetworkInterfaces()).asSequence()
-                .filter { it.isUp && !it.isLoopback }
-                .flatMap { Collections.list(it.inetAddresses).asSequence() }
-                .filterIsInstance<Inet4Address>().firstOrNull { it.isSiteLocalAddress }?.hostAddress ?: "IP 확인 필요"
             val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(keyStore, HubIdentity.password) }
             val ssl = SSLContext.getInstance("TLS").apply { init(km.keyManagers, null, random) }
-            tlsServer = (ssl.serverSocketFactory.createServerSocket(8443) as SSLServerSocket).apply {
+            tlsServer = ssl.serverSocketFactory.createServerSocket(8443) as SSLServerSocket
+            val tls = checkNotNull(tlsServer).apply {
                 enabledProtocols = supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }.toTypedArray()
                 enabledCipherSuites = supportedCipherSuites.filter {
                     it.contains("_ECDHE_ECDSA_") || it.startsWith("TLS_AES_") || it.startsWith("TLS_CHACHA20_")
                 }.toTypedArray()
             }
             certServer = ServerSocket(8444)
-            rotateCode()
-            _active.value = true
             timer = Timer("portal-expiry", true).apply { schedule(1000, 1000) { portal.expire() } }
-            val tls = checkNotNull(tlsServer)
             val certificates = checkNotNull(certServer)
             Thread({ acceptLoop(tls) { socket -> handleTls(socket, tls) } }, "front-hub-tls").apply { isDaemon = true }.start()
             Thread({ acceptLoop(certificates) { socket -> handleCertificate(socket, cert) } }, "front-hub-cert").apply { isDaemon = true }.start()
+            state.value = HubStatus.ONLINE
             true
         } catch (_: Exception) { stop(); false }
     }
 
-    @Synchronized fun stop() {
-        _active.value = false
+    @Synchronized private fun stop() {
         session++
         timer?.cancel()
         timer = null
         portal.reset()
         _lastSync.value = null
-        tlsServer?.close()
-        certServer?.close()
+        runCatching { tlsServer?.close() }
+        runCatching { certServer?.close() }
         tlsServer = null
         certServer = null
-        oneTimeCode = ""
+        pairing.clear()
+        state.value = HubStatus.RETRYING
     }
     @Synchronized fun forgetDevice(id: String) {
         session++
         portal.forget(id)
     }
 
-    @Synchronized fun rotateCode(): String {
-        oneTimeCode = "%06d".format(random.nextInt(1_000_000))
-        codeDeadline = System.currentTimeMillis() + 5 * 60_000
-        failedCodes = 0
-        return oneTimeCode
-    }
-    fun currentCode(): String = if (System.currentTimeMillis() < codeDeadline) oneTimeCode else rotateCode()
-
     private fun acceptLoop(server: ServerSocket, action: (Socket) -> Unit) {
-        while (!server.isClosed) try {
-            val socket = server.accept()
-            Thread({ socket.use { it.soTimeout = 10_000; try { action(it) } catch (_: Exception) { } } },
-                "front-hub-request").apply { isDaemon = true }.start()
-        } catch (_: Exception) { break }
+        try {
+            while (!server.isClosed) {
+                val socket = server.accept()
+                if (!requestSlots.tryAcquire()) {
+                    runCatching { socket.close() }
+                    continue
+                }
+                Thread({
+                    try {
+                        socket.use { it.soTimeout = 10_000; action(it) }
+                    } catch (_: Exception) {
+                        // A disconnected peer must not terminate the always-on hub.
+                    } finally {
+                        requestSlots.release()
+                    }
+                }, "front-hub-request").apply { isDaemon = true }.start()
+            }
+        } catch (_: java.io.IOException) {
+            // A closed listener also wakes accept() during normal shutdown.
+        } finally {
+            synchronized(this) {
+                // Never let an old accept thread stop a replacement session.
+                if (server === tlsServer || server === certServer) stop()
+            }
+        }
     }
 
     private data class HttpRequest(val path: String, val method: String, val body: String)
@@ -161,12 +193,9 @@ class HubServer(private val repo: ConsoleRepository, private val context: Contex
                     val deviceId = json.getString("device_id")
                     val code = json.getString("code")
                     synchronized(this) {
-                        if (server !== tlsServer || deviceId.length !in 1..128 || code != oneTimeCode ||
-                            System.currentTimeMillis() >= codeDeadline || failedCodes >= 10) {
-                            failedCodes++
+                        if (server !== tlsServer || deviceId.length !in 1..128 || !pairing.consume(code)) {
                             throw PortalError(403)
                         }
-                        rotateCode()
                     }
                     val tokenBytes = ByteArray(32).also(random::nextBytes)
                     val token = Base64.getUrlEncoder().withoutPadding().encodeToString(tokenBytes)

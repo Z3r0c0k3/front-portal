@@ -24,7 +24,8 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 internal enum class PcState(val label: String) {
-    STOPPED("허브 꺼짐"), UNPAIRED("PC 페어링하기"), WAITING("동기화 대기 중"), SYNCED("동기화됨")
+    STARTING("허브 준비 중"), RETRYING("허브 재시도 중"), RESTRICTED("허브 실행 제한"),
+    UNPAIRED("PC 페어링하기"), WAITING("동기화 대기 중"), SYNCED("동기화됨")
 }
 
 internal class WidgetActions(

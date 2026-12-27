@@ -137,7 +137,7 @@ private fun UpdateDialog(state: UpdateState, updates: AppUpdates, dismiss: () ->
         } else {
             item {
                 Text(if (offer == null) "앱이 열려 있을 때 6시간마다 새 버전을 확인해요. 업데이트가 있으면 상단 아이콘에 파란 점이 표시돼요."
-                    else "설치 허용 화면이 열리면 ‘이 출처 허용’을 켜고 돌아오세요. Android에서 설치를 확인하면 앱이 다시 시작돼요. 허브를 사용 중이면 업데이트 후 다시 켜 주세요.",
+                    else "설치 허용 화면이 열리면 ‘이 출처 허용’을 켜고 돌아오세요. 설치가 끝나면 PC 동기화 허브가 자동으로 다시 시작돼요.",
                     Modifier.padding(top = 8.dp), color = Tokens.subdued, fontSize = 15.sp, lineHeight = 22.sp)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (offer != null) TextButton({ updates.check() }, enabled = !state.busy) {

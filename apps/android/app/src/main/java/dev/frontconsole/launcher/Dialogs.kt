@@ -31,8 +31,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val controlShape = RoundedCornerShape(15.dp)
 
@@ -284,44 +290,46 @@ internal fun AddWidgetDialog(page: PageEntity, existing: List<WidgetEntity>, onD
 
 @Composable
 internal fun HubDialog(hub: HubServer, devicesFlow: Flow<List<PairedDeviceEntity>>, onDismiss: () -> Unit, onRevoke: (String) -> Unit) {
-    var running by remember(hub) { mutableStateOf(hub.running) }
-    var code by remember(hub) { mutableStateOf(if (hub.running) hub.currentCode() else "") }
-    var failed by remember { mutableStateOf(false) }
+    val status by hub.status.collectAsState()
+    val running = status == HubStatus.ONLINE
+    var code by remember(hub) { mutableStateOf("") }
+    var address by remember(hub) { mutableStateOf("확인 중") }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val devices by devicesFlow.collectAsState(initial = emptyList())
     val paired = devices.filterNot { it.revoked }
-    LaunchedEffect(hub, running) {
-        while (running) {
-            delay(1_000)
-            code = hub.currentCode()
+    LaunchedEffect(hub, running, lifecycle) {
+        if (!running) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            launch {
+                while (true) {
+                    address = withContext(Dispatchers.IO) { hub.currentAddress() }
+                    delay(5_000)
+                }
+            }
+            try {
+                while (true) {
+                    code = hub.pairing.displayed()
+                    delay(1_000)
+                }
+            } finally {
+                hub.pairing.clear()
+                code = ""
+            }
         }
     }
     val portal by hub.portal.state.collectAsState()
-    ConsoleDialog("PC 동기화", onDismiss) {
-        if (running) item { PcSelector(portal, hub.portal, showDisplays = true) }
+    ConsoleDialog("PC 동기화", onDismiss, secure = true) {
         item {
-            Text("같은 네트워크나 VPN에서 연결해 주세요. 앱을 종료하면 동기화가 멈춰요.",
-                fontSize = 14.sp, lineHeight = 21.sp, color = Tokens.subdued)
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(if (running) "허브 실행 중" else "허브 꺼짐", Modifier.weight(1f),
-                    fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Button(onClick = {
-                    if (running) {
-                        hub.stop()
-                        running = false
-                        code = ""
-                    } else {
-                        running = hub.start()
-                        failed = !running
-                        code = if (running) hub.currentCode() else ""
-                    }
-                }, shape = controlShape, colors = ButtonDefaults.buttonColors(
-                    containerColor = if (running) Tokens.cardAlt else Tokens.primary,
-                    contentColor = if (running) Tokens.text else MaterialTheme.colorScheme.onPrimary
-                )) { Text(if (running) "허브 중지" else "허브 시작", fontWeight = FontWeight.SemiBold) }
-            }
-            if (failed) Text("허브를 시작할 수 없어요. 포트 사용 여부를 확인해 주세요.", color = Tokens.danger)
+            Text(status.title, Modifier.padding(vertical = 8.dp), fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold, color = if (running) Tokens.accent else Tokens.text)
+            Text(when (status) {
+                HubStatus.ONLINE -> "창을 닫아도 연결된 PC와 동기화해요. 새 PC를 연결할 때는 이 창을 열어 두세요."
+                HubStatus.STARTING -> "같은 네트워크나 VPN에 있는 PC와 연결할 준비를 하고 있어요."
+                HubStatus.RETRYING -> "자동으로 다시 연결하고 있어요. 계속되면 포트 8443과 8444를 확인해 주세요."
+                HubStatus.RESTRICTED -> "앱의 백그라운드 실행 제한을 확인하고 Front PORTAL을 다시 열어 주세요."
+            }, fontSize = 14.sp, lineHeight = 21.sp, color = Tokens.subdued)
         }
+        if (running) item { PcSelector(portal, hub.portal, showDisplays = true) }
         if (running) {
             item {
                 Column(Modifier.fillMaxWidth().background(Tokens.tint, RoundedCornerShape(18.dp)).padding(16.dp)) {
@@ -331,18 +339,19 @@ internal fun HubDialog(hub: HubServer, devicesFlow: Flow<List<PairedDeviceEntity
                             Text(code, fontSize = 26.sp, lineHeight = 34.sp, letterSpacing = 1.sp,
                                 color = Tokens.accent, fontWeight = FontWeight.Bold)
                         }
-                        TextButton(onClick = { code = hub.rotateCode() }, contentPadding = PaddingValues(4.dp)) {
+                        TextButton(onClick = { code = hub.pairing.displayed(renew = true) }, enabled = code.isNotEmpty(),
+                            contentPadding = PaddingValues(4.dp)) {
                             Text("새 코드 발급", color = Tokens.accent, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    Text("5분마다 새 코드로 바뀌어요.", color = Tokens.subdued, fontSize = 13.sp)
+                    Text("한 번 사용하거나 5분이 지나면 바뀌고, 이 창을 떠나면 만료돼요.", color = Tokens.subdued, fontSize = 13.sp)
                 }
             }
             item {
                 SelectionContainer {
                     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("프론트2 IP 주소", color = Tokens.subdued, fontSize = 14.sp)
-                        Text(hub.address, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                        Text(address, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                         Text("TLS 8443 · 인증서 8444", color = Tokens.subdued, fontSize = 13.sp)
                         Text("인증서 SHA-256 지문", Modifier.padding(top = 10.dp), color = Tokens.subdued, fontSize = 14.sp)
                         Text(hub.fingerprint, fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp)
