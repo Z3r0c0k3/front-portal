@@ -44,6 +44,7 @@ class FigureTest {
             if (kind == Figure.ELLEN) {
                 val skin = doc.getJSONArray("skins").getJSONObject(0)
                 assertTrue(skin.getJSONArray("joints").length() in 1..256)
+                checkLining(doc, binary)
             }
             for ((index, name) in expected.withIndex()) {
                 val clip = clips.getJSONObject(index)
@@ -64,6 +65,52 @@ class FigureTest {
                     }
                 }
             }
+        }
+    }
+
+    private fun checkLining(doc: JSONObject, binary: ByteBuffer) {
+        val nodes = doc.getJSONArray("nodes")
+        val lining = (0 until nodes.length()).map { nodes.getJSONObject(it) }
+            .single { it.optString("name") == "Lining" }
+        val palette = doc.getJSONArray("skins").getJSONObject(lining.getInt("skin")).getJSONArray("joints")
+        val mesh = doc.getJSONArray("meshes").getJSONObject(lining.getInt("mesh"))
+        val cloth = mesh.getJSONArray("primitives").getJSONObject(0)
+        val fabric = doc.getJSONArray("materials").getJSONObject(cloth.getInt("material"))
+        assertTrue(fabric.getBoolean("doubleSided"))
+        assertEquals("OPAQUE", fabric.optString("alphaMode", "OPAQUE"))
+
+        val attributes = cloth.getJSONObject("attributes")
+        fun accessor(key: String) = doc.getJSONArray("accessors").getJSONObject(attributes.getInt(key))
+        val count = accessor("POSITION").getInt("count")
+        fun packed(key: String, component: Int): ByteBuffer {
+            val a = accessor(key)
+            assertEquals("VEC4", a.getString("type"))
+            assertEquals(component, a.getInt("componentType"))
+            assertEquals(count, a.getInt("count"))
+            val view = doc.getJSONArray("bufferViews").getJSONObject(a.getInt("bufferView"))
+            assertFalse(view.has("byteStride"))
+            val data = binary.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            data.position(view.optInt("byteOffset") + a.optInt("byteOffset"))
+            return data
+        }
+        val joints = packed("JOINTS_0", 5123)
+        val weights = packed("WEIGHTS_0", 5126)
+        val active = mutableSetOf<Int>()
+        repeat(count) {
+            var total = 0f
+            repeat(4) {
+                val joint = palette.getInt(joints.short.toInt() and 0xffff)
+                val weight = weights.float
+                assertTrue(weight in 0f..1f)
+                if (weight > 0f) active.add(joint)
+                total += weight
+            }
+            assertEquals(1f, total, 1e-5f)
+        }
+        // The centre follows the pelvis, the rim follows all eight skirt chains.
+        assertTrue(8 in active)
+        for (chain in listOf(162, 167, 172, 177, 182, 187, 192, 213)) {
+            assertTrue("Missing skirt chain $chain", active.any { it in chain..chain+3 })
         }
     }
 

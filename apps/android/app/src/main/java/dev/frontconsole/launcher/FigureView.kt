@@ -159,7 +159,11 @@ internal class FigureView(context: Context) : TextureView(context), TextureView.
             if (!sent || endpoint == null) return release.run()
             try {
                 endpoint.send(Message.obtain(null, RELEASE).apply { replyTo = client })
-                main.postDelayed(release, 3000L)
+                // The emulator's Vulkan driver may still be compiling the first
+                // frame when the studio replaces HOME. Abandoning its surface
+                // mid-frame kills the renderer. RELEASE still frees it immediately.
+                val timeout = if (Build.HARDWARE == "ranchu") 30_000L else 3_000L
+                main.postDelayed(release, timeout)
             } catch (_: RemoteException) {
                 release.run()
             }

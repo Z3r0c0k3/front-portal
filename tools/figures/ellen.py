@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 from ellen_blink import blink_delta
+from ellen_lining import make_lining
 
 root = Path(__file__).resolve().parents[2]
 source = root / 'ellen_joe_v3_maid_zzz_sfm.glb'
@@ -23,22 +24,26 @@ nodes, meshes, skin = g['nodes'], g['meshes'], g['skins'][0]
 assert len(nodes) == 276 and nodes[13]['name'] == 'bip_head_011'
 assert len(skin['joints']) == 263 and nodes[217]['name'].startswith('Skn_Tail_00')
 
+components = {5123:'<u2', 5125:'<u4', 5126:'<f4'}
+
 def read(index):
     a = g['accessors'][index]
     v = g['bufferViews'][a['bufferView']]
-    dtype = np.dtype({5123:'<u2', 5126:'<f4'}[a['componentType']])
-    k = {'VEC3':3, 'VEC4':4, 'MAT4':16}[a['type']]
+    dtype = np.dtype(components[a['componentType']])
+    k = {'SCALAR':1, 'VEC3':3, 'VEC4':4, 'MAT4':16}[a['type']]
     return np.ndarray((a['count'], k), dtype, binary, v.get('byteOffset', 0) + a.get('byteOffset', 0),
                       strides=(v.get('byteStride', k*dtype.itemsize), dtype.itemsize))
 
-def write(floats, kind, bounds=False):
-    data = np.asarray(floats, dtype='<f4')
+def write(values, kind, bounds=False, component=5126, target=None):
+    data = np.asarray(values, dtype=components[component])
     assert np.isfinite(data).all()
     binary.extend(bytes(-len(binary) % 4))
     view = dict(buffer=0, byteLength=data.nbytes, byteOffset=len(binary))
+    if target is not None:
+        view['target'] = target
     g['bufferViews'].append(view)
     binary.extend(data.tobytes())
-    a = dict(bufferView=len(g['bufferViews'])-1, componentType=5126, type=kind, count=len(data))
+    a = dict(bufferView=len(g['bufferViews'])-1, componentType=component, type=kind, count=len(data))
     if bounds:
         values = data.reshape(len(data), -1)
         a.update(min=values.min(0).tolist(), max=values.max(0).tolist())
@@ -56,7 +61,9 @@ def compact_palette():
     lookup = np.zeros(len(skin['joints']), dtype=np.uint16)
     lookup[used] = np.arange(len(used))
     for a in attributes:
-        read(a['JOINTS_0'])[:] = lookup[read(a['JOINTS_0'])]
+        slots = read(a['JOINTS_0'])
+        slots[:] = lookup[slots]
+        slots[read(a['WEIGHTS_0']) == 0] = 0
     skin['joints'] = [skin['joints'][i] for i in used]
     inverse = read(skin['inverseBindMatrices'])[used].copy()
     skin['inverseBindMatrices'] = write(inverse, 'MAT4')
@@ -70,7 +77,7 @@ for i in (270, 271):
 face = meshes[0]
 prim = face['primitives'][0]
 delta = blink_delta(read(prim['attributes']['POSITION']).copy())
-prim['targets'] = [{'POSITION':write(delta, 'VEC3', True)}]
+prim['targets'] = [{'POSITION':write(delta, 'VEC3', True, target=34962)}]
 face.update(weights=[0.0], extras=dict(targetNames=['Blink']))
 
 # Compute joint frames in GLB world space, including the FBX axis conversions.
@@ -327,22 +334,24 @@ g['animations'] = [
     clip('cheer',3.2,[(.37,.05),(1.79,.16)])
 ]
 def add_lining():
-    # Close the open costume interior for full vertical orbits. All clips
-    # keep the pelvis fixed, so the inset can share the scene's bind space.
-    points, normals = [], []
-    def rim(angle):
-        return (8.0*cos(angle), 32.5, -.55 + 6.08*sin(angle))
-    for i in range(48):
-        a, b = rim(tau*i/48), rim(tau*(i+1)/48)
-        center = np.array([0., 31.15, -.55])
-        points.extend((center, a, b))
-        normals.extend([direction(np.cross(a-center, b-center))]*3)
-    attrs = dict(POSITION=write(points, 'VEC3', True), NORMAL=write(normals, 'VEC3'))
-    fabric = dict(baseColorFactor=[.024,.024,.042,1.], metallicFactor=0., roughnessFactor=1.)
-    g['materials'].append(dict(name='Lining', doubleSided=True, pbrMetallicRoughness=fabric))
-    meshes.append(dict(primitives=[dict(attributes=attrs, material=len(g['materials'])-1)]))
+    dress = meshes[4]['primitives'][0]
+    a = dress['attributes']
+    points, normals, colors, joints, weights, indices = make_lining(
+        read(a['POSITION']), read(dress['indices']).reshape(-1, 3),
+        read(a['JOINTS_0']), read(a['WEIGHTS_0']), skin['joints'])
+    attrs = dict(POSITION=write(points, 'VEC3', True, target=34962),
+                 NORMAL=write(normals, 'VEC3', target=34962),
+                 COLOR_0=write(colors, 'VEC4', target=34962),
+                 JOINTS_0=write(joints, 'VEC4', component=5123, target=34962),
+                 WEIGHTS_0=write(weights, 'VEC4', target=34962))
+    fabric = dict(metallicFactor=0., roughnessFactor=.86)
+    g['materials'].append(dict(name='Lining', alphaMode='OPAQUE', doubleSided=True,
+                               pbrMetallicRoughness=fabric))
+    primitive = dict(attributes=attrs, material=len(g['materials'])-1,
+                     indices=write(indices, 'SCALAR', component=5123, target=34963))
+    meshes.append(dict(name='Lining', primitives=[primitive]))
     g['scenes'][g.get('scene', 0)]['nodes'].append(len(nodes))
-    nodes.append(dict(name='Lining', mesh=len(meshes)-1))
+    nodes.append(dict(name='Lining', mesh=len(meshes)-1, skin=0))
 
 add_lining()
 g['asset']['generator'] = 'Front Console LD rig adapter'
