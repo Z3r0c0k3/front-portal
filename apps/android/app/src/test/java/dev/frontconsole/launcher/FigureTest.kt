@@ -44,6 +44,7 @@ class FigureTest {
             if (kind == Figure.ELLEN) {
                 val skin = doc.getJSONArray("skins").getJSONObject(0)
                 assertTrue(skin.getJSONArray("joints").length() in 1..256)
+                checkDress(doc, binary)
                 checkLining(doc, binary)
             }
             for ((index, name) in expected.withIndex()) {
@@ -60,12 +61,46 @@ class FigureTest {
                         assertTrue("$name missing rotation for node $node", (node to "rotation") in targets)
                     }
                     assertTrue("$name missing blink", (269 to "weights") in targets)
+                    assertFalse("$name overrides head proportions", (13 to "scale") in targets)
                     if (index >= dayparts.size) {
                         assertEquals("$name duration in seconds", 3.2f, duration(doc, binary, clip), 0.0001f)
                     }
                 }
             }
         }
+    }
+
+    private fun checkDress(doc: JSONObject, binary: ByteBuffer) {
+        val head = doc.getJSONArray("nodes").getJSONObject(13).getJSONArray("scale")
+        val scale = head.getDouble(0)
+        assertTrue(scale > 0.0 && scale < 1.0)
+        for (axis in 1..2) assertEquals(scale, head.getDouble(axis), 1e-6)
+
+        val mesh = doc.getJSONArray("meshes").getJSONObject(4)
+        val dress = mesh.getJSONArray("primitives").getJSONObject(0)
+        val material = doc.getJSONArray("materials").getJSONObject(dress.getInt("material"))
+        assertEquals("OPAQUE", material.optString("alphaMode", "OPAQUE"))
+        val ao = material.getJSONObject("occlusionTexture")
+        val roughness = material.getJSONObject("pbrMetallicRoughness").getJSONObject("metallicRoughnessTexture")
+        assertEquals(1, ao.getInt("texCoord"))
+        assertEquals(1, roughness.getInt("texCoord"))
+        assertEquals(ao.getInt("index"), roughness.getInt("index"))
+
+        val attrs = dress.getJSONObject("attributes")
+        val accessors = doc.getJSONArray("accessors")
+        val count = accessors.getJSONObject(attrs.getInt("POSITION")).getInt("count")
+        val uv = accessors.getJSONObject(attrs.getInt("TEXCOORD_1"))
+        assertTrue(uv.getBoolean("normalized"))
+        assertEquals(count, uv.getInt("count"))
+        val colors = accessors.getJSONObject(attrs.getInt("COLOR_0"))
+        assertEquals("VEC4", colors.getString("type"))
+        assertEquals(5121, colors.getInt("componentType"))
+        assertTrue(colors.getBoolean("normalized"))
+        assertEquals(count, colors.getInt("count"))
+        val view = doc.getJSONArray("bufferViews").getJSONObject(colors.getInt("bufferView"))
+        val start = view.optInt("byteOffset") + colors.optInt("byteOffset")
+        val stride = view.optInt("byteStride", 4)
+        repeat(count) { assertEquals(255, binary.get(start + it*stride + 3).toInt() and 255) }
     }
 
     private fun checkLining(doc: JSONObject, binary: ByteBuffer) {

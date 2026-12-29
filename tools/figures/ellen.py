@@ -1,7 +1,7 @@
 """Retarget the supplied LD figure to six idle loops and four touch reactions.
 
 Run from the repository root with the original exported GLB next to README.md.
-The original vertex attributes, embedded textures and source credits are preserved.
+The original embedded textures, skin weights and source credits are preserved.
 """
 import json
 import struct
@@ -12,6 +12,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from ellen_blink import blink_delta
 from ellen_lining import make_lining
+from ellen_tailoring import tailor, twill
 
 root = Path(__file__).resolve().parents[2]
 source = root / 'ellen_joe_v3_maid_zzz_sfm.glb'
@@ -24,26 +25,29 @@ nodes, meshes, skin = g['nodes'], g['meshes'], g['skins'][0]
 assert len(nodes) == 276 and nodes[13]['name'] == 'bip_head_011'
 assert len(skin['joints']) == 263 and nodes[217]['name'].startswith('Skn_Tail_00')
 
-components = {5123:'<u2', 5125:'<u4', 5126:'<f4'}
+components = {5121:'u1', 5123:'<u2', 5125:'<u4', 5126:'<f4'}
 
 def read(index):
     a = g['accessors'][index]
     v = g['bufferViews'][a['bufferView']]
     dtype = np.dtype(components[a['componentType']])
-    k = {'SCALAR':1, 'VEC3':3, 'VEC4':4, 'MAT4':16}[a['type']]
+    k = {'SCALAR':1, 'VEC2':2, 'VEC3':3, 'VEC4':4, 'MAT4':16}[a['type']]
     return np.ndarray((a['count'], k), dtype, binary, v.get('byteOffset', 0) + a.get('byteOffset', 0),
                       strides=(v.get('byteStride', k*dtype.itemsize), dtype.itemsize))
+
+def append_view(data, target=None):
+    binary.extend(bytes(-len(binary) % 4))
+    view = dict(buffer=0, byteLength=len(data), byteOffset=len(binary))
+    if target is not None:
+        view['target'] = target
+    g['bufferViews'].append(view)
+    binary.extend(data)
+    return len(g['bufferViews'])-1
 
 def write(values, kind, bounds=False, component=5126, target=None):
     data = np.asarray(values, dtype=components[component])
     assert np.isfinite(data).all()
-    binary.extend(bytes(-len(binary) % 4))
-    view = dict(buffer=0, byteLength=data.nbytes, byteOffset=len(binary))
-    if target is not None:
-        view['target'] = target
-    g['bufferViews'].append(view)
-    binary.extend(data.tobytes())
-    a = dict(bufferView=len(g['bufferViews'])-1, componentType=component, type=kind, count=len(data))
+    a = dict(bufferView=append_view(data.tobytes(), target), componentType=component, type=kind, count=len(data))
     if bounds:
         values = data.reshape(len(data), -1)
         a.update(min=values.min(0).tolist(), max=values.max(0).tolist())
@@ -100,6 +104,23 @@ axes = Rotation.from_matrix(world[:,:3,:3]).as_matrix()
 for node in nodes[:6]:
     node.pop('matrix',None)
 nodes[6]['rotation'] = Rotation.from_matrix(axes[6]).as_quat().tolist()
+
+def offset_branch(joint, offset):
+    # Translate in parent space and keep the world-space IK anchors in sync.
+    t = np.array(nodes[joint]['translation']) + axes[parent[joint]].T @ offset
+    nodes[joint]['translation'] = t.tolist()
+    branch = [joint]
+    for child in branch:
+        branch.extend(nodes[child].get('children', []))
+    pos[branch] += offset
+
+# The face, blink, hair and headdress scale together about the head pivot.
+# Keep the bind matrices, planted feet and arm lengths fixed.
+nodes[13]['scale'] = [.93]*3
+offset_branch(13, [0., .34, -.12])
+for collar, side in ((84, 1), (123, -1)):
+    assert nodes[collar]['name'].startswith('bip_collar_')
+    offset_branch(collar, [.24*side, .06, -.12])
 
 def direction(v):
     return v / np.linalg.norm(v)
@@ -268,9 +289,9 @@ def pose(part, p):
     tilt, yaw, pitch, torso, turn = angles
     # Weight stays on the feet. Distribute breathing and weight shifts up
     # the spine rather than moving the model root through the floor.
-    k[9] = xyz(.25*torso,turn*.27+.8*shift,1.4*shift)
-    k[10] = xyz(.36*torso-.5*breath,.34*turn,.8*shift)
-    k[11] = xyz(.39*torso-.95*breath,.39*turn+.8*shift,-.65*shift)
+    k[9] = xyz(.20*torso,turn*.27+.8*shift,1.05*shift)
+    k[10] = xyz(.29*torso-.42*breath,.34*turn,.60*shift)
+    k[11] = xyz(.31*torso-.8*breath,.39*turn+.8*shift,-.49*shift)
     k[12] = xyz(.35*pitch,.38*yaw,.36*tilt)
     k[13] = xyz(.65*pitch+.72*breath,.62*yaw,.64*tilt+.8*sin(3*a))
     # A travelling wave, progressively delayed towards the tail fin.
@@ -333,6 +354,27 @@ g['animations'] = [
     clip('surprise',3.2,[(.29,.045),(1.32,.05),(1.63,.05)]),
     clip('cheer',3.2,[(.37,.05),(1.79,.16)])
 ]
+
+def fit_dress():
+    dress = meshes[4]['primitives'][0]
+    a = dress['attributes']
+    points = read(a['POSITION'])
+    color, uv = tailor(points, read(a['NORMAL']), read(a['TEXCOORD_0']),
+                       read(dress['indices']).reshape(-1, 3))
+    g['accessors'][a['POSITION']].update(min=points.min(0).tolist(), max=points.max(0).tolist())
+    del points
+    for name, values, kind, component in (('COLOR_0', color, 'VEC4', 5121), ('TEXCOORD_1', uv, 'VEC2', 5123)):
+        a[name] = write(values, kind, component=component, target=34962)
+        g['accessors'][a[name]]['normalized'] = True
+
+    material = g['materials'][dress['material']]
+    material['alphaMode'] = 'OPAQUE'
+    g['images'].append(dict(name='Twill', mimeType='image/png', bufferView=append_view(twill())))
+    g['textures'].append(dict(sampler=0, source=len(g['images'])-1))
+    texture = dict(index=len(g['textures'])-1, texCoord=1)
+    material['occlusionTexture'] = texture
+    material['pbrMetallicRoughness']['metallicRoughnessTexture'] = texture
+
 def add_lining():
     dress = meshes[4]['primitives'][0]
     a = dress['attributes']
@@ -353,6 +395,7 @@ def add_lining():
     g['scenes'][g.get('scene', 0)]['nodes'].append(len(nodes))
     nodes.append(dict(name='Lining', mesh=len(meshes)-1, skin=0))
 
+fit_dress()
 add_lining()
 g['asset']['generator'] = 'Front Console LD rig adapter'
 g['buffers'][0]['byteLength'] = len(binary)
